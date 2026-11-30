@@ -2,8 +2,26 @@ import { auth } from './firebase.ts';
 import { isStaticLocalMode, resolveApiUrl } from '../config/appConfig.ts';
 import { handleLocalApiRequest } from './localStore.ts';
 
+let backendDatabaseOffline: boolean | null = null;
+
+export async function isBackendDatabaseOffline(): Promise<boolean> {
+  if (backendDatabaseOffline !== null) return backendDatabaseOffline;
+  try {
+    const res = await fetch(resolveApiUrl('/api/health'));
+    if (res.ok) {
+      const data = (await res.json()) as { databaseConfigured?: boolean };
+      backendDatabaseOffline = !data.databaseConfigured;
+      return backendDatabaseOffline;
+    }
+  } catch {
+    backendDatabaseOffline = true;
+    return true;
+  }
+  return false;
+}
+
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  if (isStaticLocalMode()) {
+  if (isStaticLocalMode() || (await isBackendDatabaseOffline())) {
     return handleLocalApiRequest<T>(url, options);
   }
 
@@ -31,7 +49,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
       headers,
     });
   } catch {
-    // If static deployment has no reachable backend, fall back cleanly to local mode
+    // If static deployment has no reachable backend, fall back cleanly to local/Firestore mode
     return handleLocalApiRequest<T>(url, options);
   }
 
@@ -39,6 +57,9 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     res.status === 503 ||
     (res.status === 404 && !res.headers.get('content-type')?.includes('application/json'))
   ) {
+    if (res.status === 503) {
+      backendDatabaseOffline = true;
+    }
     return handleLocalApiRequest<T>(url, options);
   }
 

@@ -28,6 +28,7 @@ import {
 } from './src/db/schema.ts';
 import { eq, and, desc, asc, gte, inArray } from 'drizzle-orm';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import { enrichWord } from './src/server/dictionary.ts';
 import {
   createNewDbCardData,
@@ -91,7 +92,287 @@ app.use((req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, databaseConfigured: isDatabaseConfigured });
+  res.json({
+    ok: true,
+    databaseConfigured: isDatabaseConfigured,
+    telegramBotConfigured: Boolean(SERVER_CONFIG.telegram.botToken),
+  });
+});
+
+let cachedBotUsername: { value: string; fetchedAt: number } | null = null;
+
+async function getLiveTelegramBotUsername(): Promise<string> {
+  const fallback = SERVER_CONFIG.telegram.botUsername || 'EngHubRythm_bot';
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token) return fallback;
+  if (cachedBotUsername && Date.now() - cachedBotUsername.fetchedAt < 10 * 60_000) {
+    return cachedBotUsername.value;
+  }
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+    if (r.ok) {
+      const data = (await r.json()) as { ok?: boolean; result?: { username?: string } };
+      if (data.ok && data.result?.username) {
+        cachedBotUsername = { value: data.result.username, fetchedAt: Date.now() };
+        return data.result.username;
+      }
+    }
+  } catch {
+    // ignore network error
+  }
+  return fallback;
+}
+
+async function verifyFirebaseBearer(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Необхідно увійти в акаунт' });
+  }
+  const token = authHeader.split('Bearer ')[1];
+  try {
+    await adminAuth.verifyIdToken(token);
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Сесія недійсна, увійдіть знову' });
+  }
+}
+
+app.get('/api/telegram/proxy/status', verifyFirebaseBearer, async (_req, res) => {
+  const botUsername = await getLiveTelegramBotUsername();
+  res.json({
+    botConfigured: Boolean(SERVER_CONFIG.telegram.botToken),
+    botUsername,
+    webAppUrl: SERVER_CONFIG.appUrl,
+  });
+});
+
+app.post('/api/telegram/proxy/check-link', verifyFirebaseBearer, async (req, res) => {
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token) {
+    return res.json({
+      connected: false,
+      botConfigured: false,
+      message: 'Додайте TELEGRAM_BOT_TOKEN у Secrets середовища.',
+    });
+  }
+  const linkCode = String(req.body?.linkCode || '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,48}$/.test(linkCode)) {
+    return res.status(400).json({ error: 'Некоректний код прив’язки' });
+  }
+  try {
+    const updRes = await fetch(`https://api.telegram.org/bot${token}/getUpdates?limit=40`);
+    if (!updRes.ok) {
+      return res.status(502).json({ error: 'Telegram API тимчасово недоступний' });
+    }
+    const updData = (await updRes.json()) as {
+      ok?: boolean;
+      result?: Array<{
+        update_id: number;
+        message?: {
+          chat?: { id: number };
+          from?: { id: number; username?: string };
+          text?: string;
+        };
+      }>;
+    };
+    const list = Array.isArray(updData.result) ? updData.result : [];
+    const matched = list.find((u) => {
+      const text = (u.message?.text || '').trim();
+      return text === `/start ${linkCode}` || text.endsWith(` ${linkCode}`);
+    });
+    if (!matched || !matched.message?.chat?.id) {
+      return res.json({ connected: false, botConfigured: true });
+    }
+    const chatId = String(matched.message.chat.id);
+    const username = matched.message.from?.username || null;
+    await sendTelegramMessage(
+      chatId,
+      `✅ Telegram успішно прив’язано до твого акаунта «Ритм Дня»! Тепер можеш отримувати нагадування та писати боту слова, завдання або фідбек.\n\n🌐 Вебзастосунок: ${SERVER_CONFIG.appUrl}`,
+      {
+        inline_keyboard: [[{ text: '🚀 Відкрити «Ритм Дня»', url: SERVER_CONFIG.appUrl }]],
+      }
+    );
+    res.json({
+      connected: true,
+      botConfigured: true,
+      telegramUserId: chatId,
+      telegramUsername: username,
+      latestUpdateId: matched.update_id,
+    });
+  } catch (err) {
+    console.error('Telegram check-link error:', err);
+    res.status(500).json({ error: 'Не вдалося перевірити підключення Telegram' });
+  }
+});
+
+app.post('/api/telegram/proxy/send-digest', verifyFirebaseBearer, async (req, res) => {
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token) {
+    return res.json({ sent: false, botConfigured: false });
+  }
+  const chatId = String(req.body?.chatId || '').trim();
+  const text = String(req.body?.text || '').trim();
+  if (!/^-?\d{1,24}$/.test(chatId) || !text || text.length > 8000) {
+    return res.status(400).json({ error: 'Некоректні параметри повідомлення' });
+  }
+  const sent = await sendTelegramMessage(chatId, text, {
+    inline_keyboard: [[{ text: '🌐 Відкрити «Ритм Дня»', url: SERVER_CONFIG.appUrl }]],
+  });
+  res.json({ sent, botConfigured: true });
+});
+
+let webhookClearedOnce = false;
+
+async function ensurePollingReady(token: string) {
+  if (webhookClearedOnce) return;
+  webhookClearedOnce = true;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/deleteWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ drop_pending_updates: false }),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchTelegramDocumentText(
+  token: string,
+  docInfo: { file_id?: string; file_name?: string; mime_type?: string; file_size?: number }
+): Promise<{ fileName: string; content: string } | null> {
+  if (!docInfo.file_id) return null;
+  if (docInfo.file_size && docInfo.file_size > 512 * 1024) return null;
+  const fileName = String(docInfo.file_name || 'file.txt').trim();
+  const isTextLike =
+    /\.(md|markdown|txt|csv|log)$/i.test(fileName) ||
+    /^(text\/|application\/(json|csv))/i.test(docInfo.mime_type || '');
+  if (!isTextLike) return null;
+
+  try {
+    const gfRes = await fetch(
+      `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(docInfo.file_id)}`
+    );
+    if (!gfRes.ok) return null;
+    const gfData = (await gfRes.json()) as { ok?: boolean; result?: { file_path?: string } };
+    const filePath = gfData.result?.file_path;
+    if (!filePath || filePath.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(filePath)) {
+      return null;
+    }
+    const dlRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+    if (!dlRes.ok) return null;
+    const content = await dlRes.text();
+    return { fileName, content: content.slice(0, 200_000) };
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/telegram/proxy/poll-updates', verifyFirebaseBearer, async (req, res) => {
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token) {
+    return res.json({ updates: [], botConfigured: false });
+  }
+  const chatId = String(req.body?.chatId || '').trim();
+  const offset = Number(req.body?.offset || 0);
+  if (!/^-?\d{1,24}$/.test(chatId)) {
+    return res.status(400).json({ error: 'Некоректний chatId' });
+  }
+  try {
+    await ensurePollingReady(token);
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    const updRes = await fetch(
+      `https://api.telegram.org/bot${token}/getUpdates?offset=${safeOffset}&limit=25`
+    );
+    if (!updRes.ok) {
+      return res.json({ updates: [], botConfigured: true });
+    }
+    const data = (await updRes.json()) as {
+      ok?: boolean;
+      result?: Array<{
+        update_id: number;
+        message?: {
+          chat?: { id: number };
+          from?: { id: number };
+          text?: string;
+          caption?: string;
+          document?: {
+            file_id?: string;
+            file_name?: string;
+            mime_type?: string;
+            file_size?: number;
+          };
+        };
+      }>;
+    };
+    const all = Array.isArray(data.result) ? data.result : [];
+    const matchingRaw = all.filter(
+      (u) =>
+        (u.message?.text || u.message?.document) &&
+        (String(u.message.chat?.id) === chatId || String(u.message.from?.id) === chatId)
+    );
+
+    const updates: Array<{
+      updateId: number;
+      text: string;
+      fileName?: string;
+      documentText?: string;
+      caption?: string;
+    }> = [];
+
+    for (const u of matchingRaw) {
+      let fileName: string | undefined;
+      let documentText: string | undefined;
+      if (u.message?.document) {
+        const fetched = await fetchTelegramDocumentText(token, u.message.document);
+        if (fetched) {
+          fileName = fetched.fileName;
+          documentText = fetched.content;
+        }
+      }
+      updates.push({
+        updateId: u.update_id,
+        text: (u.message?.text || u.message?.caption || '').trim(),
+        ...(fileName ? { fileName } : {}),
+        ...(documentText ? { documentText } : {}),
+        ...(u.message?.caption ? { caption: u.message.caption.trim() } : {}),
+      });
+    }
+
+    const maxId = all.reduce((m, u) => Math.max(m, u.update_id), 0);
+    res.json({
+      botConfigured: true,
+      updates,
+      nextOffset: maxId > 0 ? maxId + 1 : safeOffset,
+    });
+  } catch {
+    res.json({ updates: [], botConfigured: true });
+  }
+});
+
+app.post('/api/telegram/proxy/reply', verifyFirebaseBearer, async (req, res) => {
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token) return res.json({ sent: false, botConfigured: false });
+  const chatId = String(req.body?.chatId || '').trim();
+  const text = String(req.body?.text || '').trim();
+  const includeWebAppButton = Boolean(req.body?.includeWebAppButton);
+  if (!/^-?\d{1,24}$/.test(chatId) || !text || text.length > 8000) {
+    return res.status(400).json({ error: 'Некоректні параметри відповіді' });
+  }
+  const sent = await sendTelegramMessage(
+    chatId,
+    text,
+    includeWebAppButton
+      ? {
+          inline_keyboard: [[{ text: '🚀 Відкрити вебзастосунок «Ритм Дня»', url: SERVER_CONFIG.appUrl }]],
+        }
+      : undefined
+  );
+  res.json({ sent, botConfigured: true });
 });
 
 app.use('/api', (req, res, next) => {
@@ -2199,7 +2480,7 @@ app.get('/api/telegram/status', requireAuth, async (req: AuthRequest, res) => {
     const digestPreview = await buildDailyScheduleAndDeadlinesDigest(userId);
     res.json({
       link: rows[0] || null,
-      botUsername: SERVER_CONFIG.telegram.botUsername || 'Eng_rythm_bot',
+      botUsername: SERVER_CONFIG.telegram.botUsername || 'EngHubRythm_bot',
       webhookConfigured: Boolean(SERVER_CONFIG.telegram.botToken),
       digestPreview,
     });

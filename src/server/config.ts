@@ -7,7 +7,9 @@ import 'dotenv/config';
 export const SERVER_CONFIG = {
   port: Number(process.env.PORT || 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
-  appUrl: process.env.APP_URL || '',
+  appUrl:
+    process.env.APP_URL ||
+    'https://ais-pre-eigc5kdtslc2bg7fj7tsmd-722386284490.europe-west2.run.app',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   database: {
     host: process.env.SQL_HOST || '',
@@ -18,8 +20,8 @@ export const SERVER_CONFIG = {
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN || '',
     webhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
-    botUsername: process.env.TELEGRAM_BOT_USERNAME || '',
-    defaultChatId: process.env.TELEGRAM_DEFAULT_CHAT_ID || '',
+    botUsername: process.env.TELEGRAM_BOT_USERNAME || 'EngHubRythm_bot',
+    defaultChatId: process.env.TELEGRAM_DEFAULT_CHAT_ID || '2122981574',
     defaultReminderTime: process.env.TELEGRAM_REMINDER_TIME || '20:00',
   },
   ownerEmail: process.env.OWNER_EMAIL || '',

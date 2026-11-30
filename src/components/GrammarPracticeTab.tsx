@@ -10,6 +10,10 @@ import type {
   TutorFeedbackItem,
 } from '../types/app.ts';
 import {
+  SpecializedGrammarTrainers,
+  type SpecializedTrainerId,
+} from './SpecializedGrammarTrainers.tsx';
+import {
   BookOpenCheck,
   CheckCircle2,
   Code2,
@@ -56,6 +60,8 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
   onRefresh,
   onOpenDeveloperWindow,
 }) => {
+  const [viewMode, setViewMode] = useState<'trainers' | 'rules'>('trainers');
+  const [trainerTab, setTrainerTab] = useState<SpecializedTrainerId>('articles');
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [search, setSearch] = useState('');
   const [selectedRuleId, setSelectedRuleId] = useState<string>(DETAILED_GRAMMAR_RULES[0].id);
@@ -255,35 +261,72 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
           </p>
         )}
 
-        {/* Filter Bar & Search */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-800">
-          <div className="flex flex-wrap gap-1.5">
-            {FILTER_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                onClick={() => setFilter(opt.id)}
-                className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                  filter === opt.id
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:text-slate-100'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Пошук правила або лайфхаку..."
-              className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-8 pr-3 text-xs text-slate-100"
-            />
+        {/* Mode Switcher: 5 Specialized Trainers vs 22 Detailed Rules */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setViewMode('trainers')}
+              className={`min-h-[38px] rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'trainers'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-slate-800 text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              5 спеціалізованих тренажерів (Артиклі · Past · to be · Пари · Прийменники)
+            </button>
+            <button
+              onClick={() => setViewMode('rules')}
+              className={`min-h-[38px] rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'rules'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-slate-800 text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              Усі {DETAILED_GRAMMAR_RULES.length} детальних правил і лайфхаків
+            </button>
           </div>
         </div>
+
+        {viewMode === 'rules' && (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap gap-1.5">
+              {FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  onClick={() => setFilter(opt.id)}
+                  className={`min-h-[34px] rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                    filter === opt.id
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-800 text-slate-300 hover:text-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Пошук правила або лайфхаку..."
+                className="min-h-[38px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-8 pr-3 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+        )}
       </div>
+
+      {viewMode === 'trainers' && (
+        <SpecializedGrammarTrainers
+          accent={accent}
+          completedRuleIds={completedRuleIds}
+          onRefresh={onRefresh}
+          initialTrainer={trainerTab}
+          key={trainerTab}
+        />
+      )}
 
       {/* Tutor Feedback Rules Strip */}
       {tutorRulesList.length > 0 && (
@@ -328,6 +371,7 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
       )}
 
       {/* Main 2-Column Grammar Detail & Practice View */}
+      {viewMode === 'rules' && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Rule List */}
         <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900 p-3.5 space-y-1.5 max-h-[760px] overflow-y-auto">
@@ -631,6 +675,7 @@ export const GrammarPracticeTab: React.FC<GrammarPracticeTabProps> = ({
           </button>
         </section>
       </div>
+      )}
     </div>
   );
 };

@@ -993,42 +993,49 @@ export const DEFAULT_DEVELOPER_PROPOSALS: Array<{
   category: string;
   details: string;
   source: string;
+  status: 'pending' | 'done';
 }> = [
   {
     title: 'Блок правил і тренажерів на артиклі (a / an / the / Ø з країнами й загальними поняттями)',
     category: 'Граматика',
     details: 'За новою граматикою: розрізнення "in France" vs "joined the revolution" vs "a mistake".',
     source: 'grammar_guide',
+    status: 'done',
   },
   {
     title: 'Тренажер збереження Past Simple у розповіді історій та 12 неправильних дієслів',
     category: 'Граматика',
     details: 'Практика суцільних історій у минулому без зісковзування в теперішній час + таблиця V1→V2.',
     source: 'grammar_guide',
+    status: 'done',
   },
   {
     title: 'Блок відпрацювання «to be» і перевірки «not» (I am not sure / grades were cancelled)',
     category: 'Фідбек репетитора',
     details: 'Прибирає типові пропуски am/is/are/were та плутанину "I can sure" → "I’m not sure".',
     source: 'tutor_feedback',
+    status: 'done',
   },
   {
     title: 'Модуль точних пар дієслів із фідбеку (abolish vs eradicate · improve vs upgrade · rely on vs relay)',
     category: 'Лексика B2→C1',
     details: 'Контрастні вправи за таблицею Words used incorrectly з фідбеку репетитора.',
     source: 'tutor_feedback',
+    status: 'done',
   },
   {
     title: 'Тренажер фіксованих прийменників після дієслів (depend on / wait for / good at / enter Ø)',
     category: 'Граматика',
     details: 'Спільне вивчення дієслово+прийменник як єдиної фрази + швидкі тести на помилки.',
     source: 'grammar_guide',
+    status: 'done',
   },
   {
     title: 'Генератор тижневих правил автоматично з останнього .md-фідбеку репетитора',
     category: 'Функціонал',
     details: 'Автоматичне підтягування нових правил із фідбеку прямо в розділ «Тема тижня» та «Граматика».',
     source: 'tutor_feedback',
+    status: 'done',
   },
 ];
 

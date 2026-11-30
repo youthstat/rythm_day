@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from './lib/firebase.ts';
 import { apiFetch } from './lib/api.ts';
+import { hydrateLocalStoreFromCloud } from './lib/localStore.ts';
 import { isGitHubPagesHost, isStaticLocalMode } from './config/appConfig.ts';
 import type { DashboardResponse } from './types/app.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
@@ -92,13 +93,59 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchDashboard();
-    } else {
+    if (!isAuthenticated) {
       setDashboard(null);
+      return;
     }
+
+    let cancelled = false;
+    (async () => {
+      if (firebaseUser) {
+        try {
+          await hydrateLocalStoreFromCloud(firebaseUser);
+        } catch (err) {
+          console.error('Failed to sync from Firestore:', err);
+        }
+      }
+      if (!cancelled) {
+        await fetchDashboard();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firebaseUser, localAuth]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    let active = true;
+
+    const runAutoSync = async () => {
+      try {
+        const res = await apiFetch<{ syncedCount?: number }>('/api/telegram/sync', {
+          method: 'POST',
+        });
+        if (active && (res.syncedCount || 0) > 0) {
+          await fetchDashboard();
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    };
+
+    void runAutoSync();
+    const timer = window.setInterval(() => {
+      void runAutoSync();
+    }, 25_000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseUser]);
 
 
 

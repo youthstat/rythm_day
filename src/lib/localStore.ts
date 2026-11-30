@@ -1,4 +1,7 @@
-import { APP_CONFIG } from '../config/appConfig.ts';
+import type { User } from 'firebase/auth';
+import { APP_CONFIG, resolveApiUrl } from '../config/appConfig.ts';
+import { auth } from './firebase.ts';
+import { loadCloudAppState, queueCloudAppStateSave } from './firestoreSync.ts';
 import {
   WEEKLY_B2_C1_LESSONS,
   RECOMMENDED_FILMS_TO_WATCH,
@@ -49,7 +52,7 @@ export interface LocalMistakeItem {
   createdAt: string;
 }
 
-interface LocalStoreState {
+export interface LocalStoreState {
   nextId: number;
   user: UserProfile;
   plans: DailyPlan[];
@@ -67,6 +70,13 @@ interface LocalStoreState {
   developerProposalsSeeded?: boolean;
   completedLessonIds: number[];
   telegramReminderTime: string;
+  telegramLink?: {
+    linkCode: string | null;
+    telegramUserId: string | null;
+    telegramUsername: string | null;
+    connectedAt: string | null;
+    lastUpdateId?: number;
+  };
 }
 
 export function getKyivTodayClient(): string {
@@ -147,12 +157,18 @@ function createInitialState(): LocalStoreState {
       category: p.category,
       details: p.details,
       source: p.source,
-      status: 'pending' as const,
+      status: p.status || ('done' as const),
       createdAt: new Date().toISOString(),
     })),
     developerProposalsSeeded: true,
     completedLessonIds: [],
     telegramReminderTime: APP_CONFIG.defaultReminderTime,
+    telegramLink: {
+      linkCode: null,
+      telegramUserId: APP_CONFIG.defaultTelegramChatId,
+      telegramUsername: null,
+      connectedAt: new Date().toISOString(),
+    },
   };
 }
 
@@ -181,6 +197,15 @@ function loadState(): LocalStoreState {
     if (!Array.isArray(parsed.user.grammarCompletedIdsJson)) {
       parsed.user.grammarCompletedIdsJson = [];
     }
+    if (!parsed.telegramLink || !parsed.telegramLink.telegramUserId) {
+      parsed.telegramLink = {
+        linkCode: parsed.telegramLink?.linkCode || null,
+        telegramUserId: APP_CONFIG.defaultTelegramChatId,
+        telegramUsername: parsed.telegramLink?.telegramUsername || null,
+        connectedAt: parsed.telegramLink?.connectedAt || new Date().toISOString(),
+        ...(parsed.telegramLink?.lastUpdateId ? { lastUpdateId: parsed.telegramLink.lastUpdateId } : {}),
+      };
+    }
     if (!parsed.developerProposalsSeeded) {
       const existing = Array.isArray(parsed.developerProposals) ? parsed.developerProposals : [];
       const seeded = DEFAULT_DEVELOPER_PROPOSALS.map((p) => ({
@@ -189,12 +214,27 @@ function loadState(): LocalStoreState {
         category: p.category,
         details: p.details,
         source: p.source,
-        status: 'pending' as const,
+        status: p.status || ('done' as const),
         createdAt: new Date().toISOString(),
       }));
       parsed.developerProposals = [...existing, ...seeded];
       parsed.developerProposalsSeeded = true;
       saveState(parsed);
+    } else if (Array.isArray(parsed.developerProposals)) {
+      const doneTitles = new Set(
+        DEFAULT_DEVELOPER_PROPOSALS.filter((p) => p.status === 'done').map((p) =>
+          p.title.trim().toLowerCase()
+        )
+      );
+      let changedDone = false;
+      parsed.developerProposals = parsed.developerProposals.map((item) => {
+        if (item.status !== 'done' && doneTitles.has(item.title.trim().toLowerCase())) {
+          changedDone = true;
+          return { ...item, status: 'done' as const };
+        }
+        return item;
+      });
+      if (changedDone) saveState(parsed);
     }
     // Clean up any accidentally imported header-title junk words from earlier parser
     const beforeLen = parsed.words.length;
@@ -213,9 +253,18 @@ function loadState(): LocalStoreState {
   }
 }
 
-function saveState(state: LocalStoreState) {
+function saveState(state: LocalStoreState, skipCloudSync = false) {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  if (!skipCloudSync) {
+    queueCloudAppStateSave(state);
+  }
+}
+
+export async function hydrateLocalStoreFromCloud(user: User): Promise<void> {
+  const local = loadState();
+  const merged = await loadCloudAppState(user, local);
+  saveState(merged, true);
 }
 
 function ensureTodayPlan(state: LocalStoreState): DailyPlan {
@@ -296,6 +345,7 @@ function buildDigestPreview(state: LocalStoreState): string {
     lines.push(`🗓 Завтра (${tomorrow}) заплановано:`);
     tomorrowT.forEach((t) => lines.push(`• ${t.title} — Дедлайн: ${t.deadlineAt.replace('T', ' ')}`));
   }
+  lines.push('', `🌐 Відкрити вебзастосунок: ${APP_CONFIG.webAppUrl}`);
   return lines.join('\n').trim();
 }
 
@@ -354,7 +404,9 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         mode: 'B2 → C1',
         newWordsAllowed: 9,
         reviewLimit: 35,
-        messageUk: 'Автономний режим активний · Усі дані зберігаються локально на цьому пристрої.',
+        messageUk: auth.currentUser
+          ? 'Хмарна синхронізація Firebase активна · Усі слова, нотатки й прогрес зберігаються у твоєму акаунті.'
+          : 'Автономний режим активний · Усі дані зберігаються локально на цьому пристрої.',
         harderExercises: true,
       },
       currentLesson,
@@ -885,148 +937,9 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
   if (path === '/api/tutor-feedback' && method === 'POST') {
     const rawText = String(body.rawText || '').trim();
-    const structured = extractStructuredTutorFeedback(rawText);
-
-    const previousSet = new Set<string>();
-    for (const prev of state.tutorFeedbacks || []) {
-      for (const pw of prev.wordsToAddJson || []) {
-        if (pw?.en) previousSet.add(pw.en.trim().toLowerCase());
-      }
-    }
-    for (const w of state.words) {
-      previousSet.add(w.en.trim().toLowerCase());
-    }
-
-    const foundCount = structured.wordsToLearn.length;
-    let skippedPreviousCount = 0;
-    const added: TutorFeedbackItem['wordsToAddJson'] = [];
-
-    for (const item of structured.wordsToLearn) {
-      const key = item.en.trim().toLowerCase();
-      if (!key) continue;
-      if (previousSet.has(key)) {
-        skippedPreviousCount += 1;
-        continue;
-      }
-      previousSet.add(key);
-      const readingUk = '';
-      state.words.unshift({
-        id: ++state.nextId,
-        en: item.en,
-        uk: item.uk || 'уточнити переклад',
-        whereFound: `Фідбек репетитора (${today})`,
-        ipa: null,
-        readingUk,
-        audioUrl: null,
-        partOfSpeech: item.en.includes(' ') ? 'фраза / вираз' : null,
-        examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: item.uk || '' }] : [],
-        collocationsJson: [],
-        antonymsJson: [],
-        similarMistakesJson: item.reasonUk ? [item.reasonUk] : [],
-        zipfScore: null,
-        frequencyLabel: 'Інколи',
-        isNgsl: false,
-        spokenUsage: 'інколи',
-        isAiEstimated: false,
-        isIpaAiGenerated: false,
-        needsReview: false,
-        register: 'нейтральне',
-        dataSource: 'tutor_feedback',
-        status: 'нове',
-        correctDaysJson: [],
-        recentErrorDatesJson: [],
-        sentenceSuccessCount: 0,
-        createdAt: new Date().toISOString(),
-        card: { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
-      });
-      added.push({
-        en: item.en,
-        uk: item.uk || 'уточнити переклад',
-        ipa: '',
-        readingUk,
-        isPhrase: item.en.includes(' '),
-        reasonUk: item.reasonUk,
-        ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
-      });
-    }
-
-    for (const rule of structured.rules) {
-      if (!rule.wrongEn || rule.wrongEn === '—') continue;
-      state.mistakes.unshift({
-        id: ++state.nextId,
-        originalText: `Фідбек репетитора (${today}) · ${rule.titleUk}`.slice(0, 220),
-        userFragment: rule.wrongEn,
-        correction: rule.betterEn,
-        explanationUk: rule.ruleUk,
-        ruleUk: rule.drillEn ? `Drill: ${rule.drillEn}` : rule.titleUk,
-        resolved: false,
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    const processedCount = added.length;
-    const fb: TutorFeedbackItem = {
-      id: ++state.nextId,
-      date: today,
-      source: 'web',
-      rawText,
-      summaryUk: `Проаналізовано новий фідбек: знайдено ${foundCount} слів/виразів, опрацьовано ${processedCount} та сформовано ${structured.rules.length} правил у стилі репетитора.`,
-      nextLessonTopicUk:
-        structured.titleHintUk ||
-        structured.grammarFocus.slice(0, 2).join(' · ') ||
-        'Закріплення нових слів і правил зауважень репетитора',
-      grammarFocusJson:
-        structured.grammarFocus.length > 0
-          ? structured.grammarFocus
-          : ['Дієслово-зв’язка am / is / are', 'Збереження Past Simple у розповіді'],
-      recommendationsJson:
-        structured.recommendations.length > 0
-          ? structured.recommendations
-          : ['Відпрацювати всі слова з нового фідбеку у 5 вправах', 'Проговорити дрили вголос'],
-      rulesJson: structured.rules,
-      wordsToRepeatJson: [],
-      wordsToAddJson: added,
-      foundCount,
-      processedCount,
-      skippedPreviousCount,
-      createdAt: new Date().toISOString(),
-    };
-    state.tutorFeedbacks = [fb, ...(state.tutorFeedbacks || [])];
-
-    // Auto-log missing/new grammar & rule block proposals for developer
-    const proposedList = extractDeveloperProposalTitlesFromFeedback({
-      nextLessonTopicUk: fb.nextLessonTopicUk,
-      grammarFocus: fb.grammarFocusJson || [],
-      rules: fb.rulesJson || [],
-    });
-    const currentProps = state.developerProposals || [];
-    const existingPropKeys = new Set(currentProps.map((p) => p.title.trim().toLowerCase()));
-    for (const item of proposedList) {
-      const k = item.title.trim().toLowerCase();
-      if (!k || existingPropKeys.has(k)) continue;
-      existingPropKeys.add(k);
-      currentProps.unshift({
-        id: ++state.nextId,
-        title: item.title,
-        category: item.category,
-        details: item.details,
-        source: 'tutor_feedback',
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-      });
-    }
-    state.developerProposals = currentProps;
-
+    const result = applyLocalTutorFeedback(state, rawText, 'web', today);
     saveState(state);
-    return {
-      feedback: fb,
-      addedWords: added,
-      repeatedWords: [],
-      rules: structured.rules,
-      foundCount,
-      processedCount,
-      skippedPreviousCount,
-    } as T;
+    return result as T;
   }
   if (path.startsWith('/api/tutor-feedback/') && method === 'DELETE') {
     const id = Number(path.split('/').pop());
@@ -1229,17 +1142,150 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
 
   if (path === '/api/telegram/status' && method === 'GET') {
+    const proxyStatus = await callTelegramProxy<{ botConfigured: boolean; botUsername: string }>(
+      '/api/telegram/proxy/status',
+      'GET'
+    );
+    const link = state.telegramLink || {
+      linkCode: null,
+      telegramUserId: null,
+      telegramUsername: null,
+      connectedAt: null,
+    };
     return {
       link: {
-        linkCode: null,
+        ...link,
+        reminderTime: state.telegramReminderTime,
+      },
+      botUsername: proxyStatus?.botUsername || APP_CONFIG.telegramBotUsername,
+      webhookConfigured: Boolean(proxyStatus?.botConfigured),
+      digestPreview: buildDigestPreview(state),
+    } as T;
+  }
+  if (path === '/api/telegram/link' && method === 'POST') {
+    const bytes = new Uint8Array(6);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    }
+    const code = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    state.telegramLink = {
+      ...(state.telegramLink || {
         telegramUserId: null,
         telegramUsername: null,
         connectedAt: null,
-        reminderTime: state.telegramReminderTime,
-      },
-      botUsername: APP_CONFIG.telegramBotUsername,
-      webhookConfigured: false,
-      digestPreview: buildDigestPreview(state),
+      }),
+      linkCode: code,
+    };
+    saveState(state);
+    const proxyStatus = await callTelegramProxy<{ botConfigured: boolean; botUsername: string }>(
+      '/api/telegram/proxy/status',
+      'GET'
+    );
+    const botUsername = proxyStatus?.botUsername || APP_CONFIG.telegramBotUsername;
+    return {
+      link: state.telegramLink,
+      deepLink: `https://t.me/${botUsername}?start=${code}`,
+    } as T;
+  }
+  if (path === '/api/telegram/sync' && method === 'POST') {
+    const link = state.telegramLink;
+    if (!link?.telegramUserId && link?.linkCode) {
+      const checkRes = await callTelegramProxy<{
+        connected: boolean;
+        botConfigured?: boolean;
+        telegramUserId?: string;
+        telegramUsername?: string | null;
+        latestUpdateId?: number;
+        message?: string;
+      }>('/api/telegram/proxy/check-link', 'POST', { linkCode: link.linkCode });
+      if (!checkRes) {
+        return {
+          connected: false,
+          syncedCount: 0,
+          message: 'Увійди через Google, щоб перевірити підключення Telegram-бота на сервері.',
+        } as T;
+      }
+      if (!checkRes.botConfigured) {
+        return {
+          connected: false,
+          syncedCount: 0,
+          message: checkRes.message || 'Додай TELEGRAM_BOT_TOKEN у Secrets середовища.',
+        } as T;
+      }
+      if (checkRes.connected && checkRes.telegramUserId) {
+        state.telegramLink = {
+          linkCode: null,
+          telegramUserId: checkRes.telegramUserId,
+          telegramUsername: checkRes.telegramUsername || null,
+          connectedAt: new Date().toISOString(),
+          lastUpdateId: (checkRes.latestUpdateId || 0) + 1,
+        };
+        saveState(state);
+        return {
+          connected: true,
+          syncedCount: 0,
+          message: `Telegram підключено (@${checkRes.telegramUsername || checkRes.telegramUserId}) ✓`,
+        } as T;
+      }
+      return {
+        connected: false,
+        syncedCount: 0,
+        message: 'Поки не знайдено /start з цим кодом. Натисни Start у боті й перевір ще раз.',
+      } as T;
+    }
+
+    if (link?.telegramUserId) {
+      const pollRes = await callTelegramProxy<{
+        botConfigured: boolean;
+        updates: Array<{
+          updateId: number;
+          text: string;
+          fileName?: string;
+          documentText?: string;
+          caption?: string;
+        }>;
+        nextOffset: number;
+      }>('/api/telegram/proxy/poll-updates', 'POST', {
+        chatId: link.telegramUserId,
+        offset: link.lastUpdateId || 0,
+      });
+      if (!pollRes || !pollRes.botConfigured) {
+        return {
+          connected: true,
+          syncedCount: 0,
+          message: 'Сервер очікує TELEGRAM_BOT_TOKEN у Secrets.',
+        } as T;
+      }
+      let syncedCount = 0;
+      for (const upd of pollRes.updates || []) {
+        const replies = processBotMessageLocally(state, upd, today);
+        syncedCount += 1;
+        if (replies.length > 0) {
+          await callTelegramProxy('/api/telegram/proxy/reply', 'POST', {
+            chatId: link.telegramUserId,
+            text: replies.join('\n\n'),
+            includeWebAppButton: true,
+          });
+        }
+      }
+      if (pollRes.nextOffset && pollRes.nextOffset > (link.lastUpdateId || 0)) {
+        state.telegramLink = { ...link, lastUpdateId: pollRes.nextOffset };
+      }
+      saveState(state);
+      return {
+        connected: true,
+        syncedCount,
+        message:
+          syncedCount > 0
+            ? `Опрацьовано ${syncedCount} повідомлень/файлів із Telegram ✓`
+            : 'Нових повідомлень у боті поки немає.',
+      } as T;
+    }
+
+    return {
+      connected: false,
+      syncedCount: 0,
+      message: 'Спочатку натисни «Підключити Telegram», щоб отримати код прив’язки.',
     } as T;
   }
   if (path === '/api/telegram/reminder' && method === 'POST') {
@@ -1248,11 +1294,41 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     return { reminderTime: state.telegramReminderTime } as T;
   }
   if (path === '/api/telegram/send-digest' && method === 'POST') {
+    const digest = buildDigestPreview(state);
+    const chatId = state.telegramLink?.telegramUserId;
+    if (chatId) {
+      const sendRes = await callTelegramProxy<{ sent: boolean; botConfigured: boolean }>(
+        '/api/telegram/proxy/send-digest',
+        'POST',
+        { chatId, text: digest }
+      );
+      if (sendRes?.sent) {
+        return { sent: true, digest } as T;
+      }
+      if (sendRes && !sendRes.botConfigured) {
+        return {
+          sent: false,
+          previewOnly: true,
+          digest,
+          message: 'Додай TELEGRAM_BOT_TOKEN у Secrets середовища, щоб надсилати повідомлення у Telegram.',
+        } as T;
+      }
+    }
     return {
       sent: false,
       previewOnly: true,
-      digest: buildDigestPreview(state),
+      digest,
+      message: chatId
+        ? 'Не вдалося надіслати у Telegram — перевір TELEGRAM_BOT_TOKEN у Secrets.'
+        : 'Спочатку прив’яжи свій чат через кнопку «Підключити Telegram».',
     } as T;
+  }
+  if (path === '/api/telegram/simulate' && method === 'POST') {
+    const text = String(body.text || '').trim();
+    if (!text) throw new Error('Введіть повідомлення для бота');
+    const replies = processBotMessageLocally(state, text, today);
+    saveState(state);
+    return { ok: true, replies } as T;
   }
 
   if (path === '/api/backup' && method === 'GET') {
@@ -1329,6 +1405,427 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
 
 export function exportLocalBackupJson(): string {
   return JSON.stringify(loadState(), null, 2);
+}
+
+async function callTelegramProxy<R>(
+  path: string,
+  method: 'GET' | 'POST',
+  payload?: unknown
+): Promise<R | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch(resolveApiUrl(path), {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(payload ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as R;
+  } catch {
+    return null;
+  }
+}
+
+function applyLocalTutorFeedback(
+  state: LocalStoreState,
+  rawText: string,
+  source: 'web' | 'telegram',
+  today: string
+) {
+  const structured = extractStructuredTutorFeedback(rawText);
+
+  const previousSet = new Set<string>();
+  for (const prev of state.tutorFeedbacks || []) {
+    for (const pw of prev.wordsToAddJson || []) {
+      if (pw?.en) previousSet.add(pw.en.trim().toLowerCase());
+    }
+  }
+  for (const w of state.words) {
+    previousSet.add(w.en.trim().toLowerCase());
+  }
+
+  const foundCount = structured.wordsToLearn.length;
+  let skippedPreviousCount = 0;
+  const added: TutorFeedbackItem['wordsToAddJson'] = [];
+
+  for (const item of structured.wordsToLearn) {
+    const key = item.en.trim().toLowerCase();
+    if (!key) continue;
+    if (previousSet.has(key)) {
+      skippedPreviousCount += 1;
+      continue;
+    }
+    previousSet.add(key);
+    state.words.unshift({
+      id: ++state.nextId,
+      en: item.en,
+      uk: item.uk || 'уточнити переклад',
+      whereFound: source === 'telegram' ? `Telegram фідбек (${today})` : `Фідбек репетитора (${today})`,
+      ipa: null,
+      readingUk: '',
+      audioUrl: null,
+      partOfSpeech: item.en.includes(' ') ? 'фраза / вираз' : null,
+      examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: item.uk || '' }] : [],
+      collocationsJson: [],
+      antonymsJson: [],
+      similarMistakesJson: item.reasonUk ? [item.reasonUk] : [],
+      zipfScore: null,
+      frequencyLabel: 'Інколи',
+      isNgsl: false,
+      spokenUsage: 'інколи',
+      isAiEstimated: false,
+      isIpaAiGenerated: false,
+      needsReview: !item.uk,
+      register: 'нейтральне',
+      dataSource: 'tutor_feedback',
+      status: 'нове',
+      correctDaysJson: [],
+      recentErrorDatesJson: [],
+      sentenceSuccessCount: 0,
+      createdAt: new Date().toISOString(),
+      card: { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
+    });
+    added.push({
+      en: item.en,
+      uk: item.uk || 'уточнити переклад',
+      ipa: '',
+      readingUk: '',
+      isPhrase: item.en.includes(' '),
+      reasonUk: item.reasonUk,
+      ...(item.exampleEn ? { exampleEn: item.exampleEn } : {}),
+    });
+  }
+
+  for (const rule of structured.rules) {
+    if (!rule.wrongEn || rule.wrongEn === '—') continue;
+    state.mistakes.unshift({
+      id: ++state.nextId,
+      originalText: `Фідбек репетитора (${today}) · ${rule.titleUk}`.slice(0, 220),
+      userFragment: rule.wrongEn,
+      correction: rule.betterEn,
+      explanationUk: rule.ruleUk,
+      ruleUk: rule.drillEn ? `Drill: ${rule.drillEn}` : rule.titleUk,
+      resolved: false,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const processedCount = added.length;
+  const fb: TutorFeedbackItem = {
+    id: ++state.nextId,
+    date: today,
+    source,
+    rawText,
+    summaryUk: `Проаналізовано новий фідбек: знайдено ${foundCount} слів/виразів, опрацьовано ${processedCount} та сформовано ${structured.rules.length} правил у стилі репетитора.`,
+    nextLessonTopicUk:
+      structured.titleHintUk ||
+      structured.grammarFocus.slice(0, 2).join(' · ') ||
+      'Закріплення нових слів і правил зауважень репетитора',
+    grammarFocusJson:
+      structured.grammarFocus.length > 0
+        ? structured.grammarFocus
+        : ['Дієслово-зв’язка am / is / are', 'Збереження Past Simple у розповіді'],
+    recommendationsJson:
+      structured.recommendations.length > 0
+        ? structured.recommendations
+        : ['Відпрацювати всі слова з нового фідбеку у 5 вправах', 'Проговорити дрили вголос'],
+    rulesJson: structured.rules,
+    wordsToRepeatJson: [],
+    wordsToAddJson: added,
+    foundCount,
+    processedCount,
+    skippedPreviousCount,
+    createdAt: new Date().toISOString(),
+  };
+  state.tutorFeedbacks = [fb, ...(state.tutorFeedbacks || [])];
+
+  const proposedList = extractDeveloperProposalTitlesFromFeedback({
+    nextLessonTopicUk: fb.nextLessonTopicUk,
+    grammarFocus: fb.grammarFocusJson || [],
+    rules: fb.rulesJson || [],
+  });
+  const currentProps = state.developerProposals || [];
+  const existingPropKeys = new Set(currentProps.map((p) => p.title.trim().toLowerCase()));
+  for (const item of proposedList) {
+    const k = item.title.trim().toLowerCase();
+    if (!k || existingPropKeys.has(k)) continue;
+    existingPropKeys.add(k);
+    currentProps.unshift({
+      id: ++state.nextId,
+      title: item.title,
+      category: item.category,
+      details: item.details,
+      source: 'tutor_feedback',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+  }
+  state.developerProposals = currentProps;
+
+  return {
+    feedback: fb,
+    addedWords: added,
+    repeatedWords: [],
+    rules: structured.rules,
+    foundCount,
+    processedCount,
+    skippedPreviousCount,
+  };
+}
+
+function addWordPairsOrEnglishLines(
+  state: LocalStoreState,
+  lines: string[],
+  whereFound: string
+): { added: string[]; skipped: string[] } {
+  const added: string[] = [];
+  const skipped: string[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^[-*•\d.)\s]+/, '').trim();
+    if (!line) continue;
+    const pairMatch = line.match(/^(.+?)\s*[-–—:=]\s*(.+)$/);
+    const en = (pairMatch ? pairMatch[1] : line).trim();
+    const uk = pairMatch ? pairMatch[2].trim() : 'уточнити переклад';
+    if (!en || !/[a-zA-Z]/.test(en) || en.length > 140) continue;
+    const dup = state.words.find((w) => w.en.toLowerCase() === en.toLowerCase());
+    if (dup) {
+      skipped.push(dup.en);
+      continue;
+    }
+    state.words.unshift({
+      id: ++state.nextId,
+      en,
+      uk,
+      whereFound,
+      ipa: null,
+      readingUk: '',
+      audioUrl: null,
+      partOfSpeech: en.includes(' ') ? 'фраза / вираз' : null,
+      examplesJson: [],
+      collocationsJson: [],
+      antonymsJson: [],
+      similarMistakesJson: [],
+      zipfScore: 4.2,
+      frequencyLabel: 'Інколи',
+      isNgsl: false,
+      spokenUsage: 'інколи',
+      isAiEstimated: false,
+      isIpaAiGenerated: false,
+      needsReview: !pairMatch,
+      register: 'нейтральне',
+      dataSource: 'telegram',
+      status: 'нове',
+      correctDaysJson: [],
+      recentErrorDatesJson: [],
+      sentenceSuccessCount: 0,
+      createdAt: new Date().toISOString(),
+      synonyms: [],
+      categories: [
+        {
+          id: 1,
+          name: en.includes(' ') ? 'сталий вираз' : 'B2–C1',
+          type: en.includes(' ') ? 'тип' : 'рівень',
+        },
+      ],
+      card: {
+        due: new Date().toISOString(),
+        scheduledDays: 0,
+        reps: 0,
+        lapses: 0,
+        state: 0,
+      },
+    });
+    added.push(pairMatch ? `${en} — ${uk}` : en);
+  }
+  return { added, skipped };
+}
+
+function processBotMessageLocally(
+  state: LocalStoreState,
+  input: string | { text?: string; documentText?: string; fileName?: string; caption?: string },
+  today: string
+): string[] {
+  const payload = typeof input === 'string' ? { text: input } : input;
+  const text = (payload.text || payload.caption || '').trim();
+  const docText = (payload.documentText || '').trim();
+  const fileName = payload.fileName || 'файл';
+
+  if (docText) {
+    const looksFeedback =
+      /(feedback|correction|words used|grammar|mistakes|better|should say|репетитор|помилки|правило)/i.test(
+        docText
+      ) || docText.length > 260;
+    if (looksFeedback) {
+      const res = applyLocalTutorFeedback(state, docText, 'telegram', today);
+      return [
+        [
+          `📄 Файл «${fileName}» прочитано й проаналізовано!`,
+          `📌 ${res.feedback.summaryUk}`,
+          `🎯 Тема: ${res.feedback.nextLessonTopicUk}`,
+          `✅ Знайдено слів/виразів: ${res.foundCount} · Додано нових: ${res.processedCount}${res.skippedPreviousCount ? ` · Пропущено повторних: ${res.skippedPreviousCount}` : ''}`,
+          `📏 Сформовано правил: ${res.rules.length} (додано у граматику тижня й пропозиції розробнику).`,
+        ].join('\n'),
+      ];
+    }
+    const rawLines = docText
+      .split(/[\n,;]+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const { added, skipped } = addWordPairsOrEnglishLines(
+      state,
+      rawLines,
+      `Telegram файл: ${fileName} (${today})`
+    );
+    return [
+      added.length > 0
+        ? `📄 Файл «${fileName}» прочитано!\n✅ Додано слів (${added.length}):\n${added.slice(0, 15).map((x) => `• ${x}`).join('\n')}${skipped.length ? `\n⏭ Вже були у словнику: ${skipped.length}` : ''}`
+        : `📄 Файл «${fileName}» прочитано, але нових слів для додавання не знайдено${skipped.length ? ` (уже є у словнику: ${skipped.length})` : ''}.`,
+    ];
+  }
+
+  const low = text.toLowerCase();
+
+  if (text.startsWith('/start') || text === '/help' || low === 'допомога' || text === '➕ Допомога') {
+    return [
+      [
+        `👋 Привіт! Я твій бот «Ритм Дня» (@${APP_CONFIG.telegramBotUsername}).`,
+        '',
+        `🌐 Посилання на вебзастосунок: ${APP_CONFIG.webAppUrl}`,
+        '• Команда /web — швидкий вхід у застосунок.',
+        '• Надішли .md / .txt файл або текст фідбеку репетитора — я прочитаю й додам слова та правила тижня.',
+        '• Надішли слова (resilient - стійкий або список через кому / з нового рядка) — додам у словник.',
+        '• Команди: /today, /tomorrow, /deadlines, /list, /undo, /web',
+      ].join('\n'),
+    ];
+  }
+
+  if (
+    text === '/web' ||
+    text === '/app' ||
+    text === '/site' ||
+    text === '🌐 Відкрити сайт' ||
+    /^(сайт|відкрити\s+сайт|вебзастосунок|застосунок|посилання)$/i.test(low)
+  ) {
+    return [`🌐 Посилання для входу у вебзастосунок «Ритм Дня»:\n${APP_CONFIG.webAppUrl}`];
+  }
+
+  if (text === '/today' || text === '/schedule' || /^(розклад|сьогодні|на сьогодні|план)$/i.test(low)) {
+    return [buildDigestPreview(state)];
+  }
+  if (text === '/tomorrow' || /^(завтра|на завтра)$/i.test(low)) {
+    const tomorrow = getKyivTomorrowClient();
+    const tomorrowTasks = state.tasks.filter((t) => !t.completed && t.scheduledDate === tomorrow);
+    if (tomorrowTasks.length === 0) {
+      return [`🗓 На завтра (${tomorrow}) відкритих завдань поки немає.`];
+    }
+    return [
+      `🗓 Завтра (${tomorrow}):\n` +
+        tomorrowTasks.map((t) => `• ${t.title} — Дедлайн: ${t.deadlineAt.replace('T', ' ')}`).join('\n'),
+    ];
+  }
+  if (text === '/deadlines' || /^(дедлайни|усі дедлайни|всі завдання|завдання)$/i.test(low)) {
+    const open = state.tasks.filter((t) => !t.completed);
+    if (open.length === 0) return ['Усі завдання виконано або список порожній.'];
+    return [
+      `⏰ Активні дедлайни (${open.length}):\n` +
+        open.map((t) => `• [${t.scheduledDate}] ${t.title} — ${t.deadlineAt.replace('T', ' ')}`).join('\n'),
+    ];
+  }
+  if (/^(\/done|виконано|готово)\s+/i.test(text)) {
+    const query = text.replace(/^(\/done|виконано|готово)\s+/i, '').trim().toLowerCase();
+    const target = state.tasks.find((t) => !t.completed && t.title.toLowerCase().includes(query));
+    if (!target) return [`Не знайдено відкритого завдання за запитом «${query}».`];
+    target.completed = true;
+    return [`✅ Позначено виконаним: «${target.title}»`];
+  }
+  if (text === '/list' || text === '📚 Мої слова') {
+    const recent = state.words.slice(0, 10);
+    if (recent.length === 0) return ['Словник поки порожній. Надішли пару: resilient - стійкий'];
+    return [
+      'Останні слова у словнику:\n' +
+        recent.map((w) => `• ${w.en} — ${w.uk} (${w.status})`).join('\n'),
+    ];
+  }
+  if (text === '/undo') {
+    const removed = state.words.shift();
+    return [removed ? `Скасовано останнє слово: ${removed.en}` : 'Немає слів для скасування.'];
+  }
+  if (/^(завдання|задача|додати\s+завдання|нагадай)\s*:?/i.test(low) || /^\/(add|task)\b/i.test(low)) {
+    const cleaned = text
+      .replace(/^(\/add|\/task|завдання|задача|додати\s+завдання|нагадай)\s*:?\s*/i, '')
+      .trim();
+    if (!cleaned) return ['Вкажіть назву завдання після «завдання: ...»'];
+    const isTomorrow = /\bзавтра\b/i.test(cleaned);
+    const scheduledDate = isTomorrow ? getKyivTomorrowClient() : today;
+    const timeMatch = cleaned.match(/(\d{1,2}:\d{2})/);
+    const timePart = timeMatch ? timeMatch[1].padStart(5, '0') : '20:00';
+    const title = cleaned.replace(/\b(на\s+)?завтра\b/gi, '').replace(/\b(до|о)\s+\d{1,2}:\d{2}/gi, '').trim() || cleaned;
+    state.tasks.unshift({
+      id: ++state.nextId,
+      title,
+      track: 'general',
+      scheduledDate,
+      deadlineAt: `${scheduledDate}T${timePart}`,
+      note: null,
+      completed: false,
+      createdAt: new Date().toISOString(),
+    });
+    return [`✅ Завдання додано: «${title}» на ${scheduledDate} до ${timePart}`];
+  }
+
+  // Tutor feedback prefix or long feedback message
+  if (
+    /^(\/feedback|фідбек|репетитор|відгук|feedback)\b[:\s]/i.test(low) ||
+    (text.length >= 120 &&
+      /(feedback|correction|words used|better|should say|репетитор|помилки)/i.test(text))
+  ) {
+    const cleanedFb = text.replace(/^(\/feedback|фідбек|репетитор|відгук|feedback)\s*:?\s*/i, '').trim();
+    const res = applyLocalTutorFeedback(state, cleanedFb, 'telegram', today);
+    return [
+      `🧠 Фідбек прочитано й проаналізовано!\n📌 ${res.feedback.summaryUk}\n✅ Знайдено: ${res.foundCount} · Додано: ${res.processedCount} · Правил: ${res.rules.length}`,
+    ];
+  }
+
+  // Word pairs or multiple English words/phrases (newline or comma separated)
+  const wordBody = text.replace(/^(слово|слова)\s*:\s*/i, '').trim();
+  const candidateLines = wordBody
+    .split(/\n+/)
+    .flatMap((line) => (line.includes('-') || line.includes('—') || line.includes('–') ? [line] : line.split(',')))
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (
+    candidateLines.length > 0 &&
+    candidateLines.every((l) => /^[^-–—]+[–—-]\s*.+$/.test(l) || /^[a-zA-Z0-9\s'’.,!?-]+$/.test(l))
+  ) {
+    const { added, skipped } = addWordPairsOrEnglishLines(
+      state,
+      candidateLines,
+      `Telegram (${today})`
+    );
+    if (added.length > 0 || skipped.length > 0) {
+      const parts: string[] = [];
+      if (added.length > 0) {
+        parts.push(
+          `✅ Додано у словник (${added.length}):\n` +
+            added.slice(0, 15).map((w) => `• ${w}`).join('\n')
+        );
+      }
+      if (skipped.length > 0) {
+        parts.push(`⏭ Вже є у словнику (${skipped.length}): ${skipped.slice(0, 10).join(', ')}`);
+      }
+      return [parts.join('\n\n')];
+    }
+  }
+
+  return [
+    `Щоб додати слова, напиши: resilient - стійкий (або кілька слів через кому чи з нового рядка).\nТакож можеш надіслати .md / .txt файл із фідбеком або словами.\nКоманди: /today, /tomorrow, /deadlines, /list, /undo, /web\n🌐 Сайт: ${APP_CONFIG.webAppUrl}`,
+  ];
 }
 
 export function importLocalBackupJson(jsonText: string) {

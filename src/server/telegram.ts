@@ -19,14 +19,28 @@ import { analyzeAndApplyTutorFeedback } from './tutorFeedbackService.ts';
 import crypto from 'crypto';
 
 type ReplyMarkup =
-  | { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
+  | { inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> }
   | { keyboard: Array<Array<{ text: string }>>; resize_keyboard: boolean; is_persistent?: boolean };
+
+function getWebAppUrl(): string {
+  return (
+    SERVER_CONFIG.appUrl ||
+    'https://ais-pre-eigc5kdtslc2bg7fj7tsmd-722386284490.europe-west2.run.app'
+  );
+}
+
+function getWebAppInlineKeyboard(): ReplyMarkup {
+  return {
+    inline_keyboard: [[{ text: '🚀 Відкрити вебзастосунок «Ритм Дня»', url: getWebAppUrl() }]],
+  };
+}
 
 const MAIN_REPLY_KEYBOARD: ReplyMarkup = {
   keyboard: [
     [{ text: '📅 Розклад і завдання' }, { text: '🗓 На завтра' }],
     [{ text: '⏰ Усі дедлайни' }, { text: '📚 Мої слова' }],
-    [{ text: '📝 Фідбек репетитора' }, { text: '➕ Допомога' }],
+    [{ text: '📝 Фідбек репетитора' }, { text: '🌐 Відкрити сайт' }],
+    [{ text: '➕ Допомога' }],
   ],
   resize_keyboard: true,
   is_persistent: true,
@@ -231,10 +245,12 @@ export async function buildDailyScheduleAndDeadlinesDigest(
     }
   }
 
+  lines.push('', `🌐 Відкрити вебзастосунок: ${getWebAppUrl()}`);
   return lines.join('\n').trim();
 }
 
 export async function ensureOwnerTelegramLink(userId: number) {
+  if (!isDatabaseConfigured) return null;
   const defaultChat = SERVER_CONFIG.telegram.defaultChatId;
   if (!defaultChat) return null;
 
@@ -313,6 +329,10 @@ async function resolveOrAutoLinkTelegramUser(tgUserId: string, username?: string
       })
       .returning();
     ownerUser = insertedUser;
+  }
+
+  if (!ownerUser?.id) {
+    return null;
   }
 
   const existingForOwner = await db
@@ -521,16 +541,18 @@ function looksLikeTutorFeedbackMessage(text: string): boolean {
 }
 
 const HELP_MESSAGE = [
-  '👋 Привіт! Я твій бот «Ритм Дня» (@Eng_rythm_bot).',
+  '👋 Привіт! Я твій бот «Ритм Дня» (@EngHubRythm_bot).',
   '',
-  '📝 Фідбек від репетитора:',
-  '• Просто перешли або напиши новий фідбек репетитора сюди (або з префіксом «фідбек: ...»).',
-  '• Я заберу слова та вирази з фідбеку (без ліміту й без повтору попередніх), сформую нові правила в стилі репетитора, додам англійську IPA-транскрипцію й наприкінці повідомлю, скільки слів знайдено і скільки опрацьовано.',
+  `🌐 Посилання на вебзастосунок: ${getWebAppUrl()}`,
+  '• Команда /web або кнопка «🌐 Відкрити сайт» — швидкий перехід у застосунок.',
+  '',
+  '📝 Фідбек від репетитора (.md / текст):',
+  '• Просто надішли сюди .md / .txt файл або текст фідбеку репетитора (або «фідбек: ...»).',
+  '• Я автоматично зберу нові слова з IPA, правила тижня й повідомлю, скільки опрацьовано.',
   '',
   '📌 Як додати завдання з дедлайном:',
   '• завдання: розібрати 5 фраз з англійської до 19:00',
   '• завдання на завтра: підготувати тези дебатів до 18:30',
-  '• зробити розбір сцени до 05.12 20:00',
   '• /add 2026-12-05 | Назва завдання | 2026-12-05 20:00',
   '',
   '📅 Розклад, завдання й дедлайни:',
@@ -599,12 +621,46 @@ export async function generateTelegramLinkForUser(userId: number) {
   return inserted[0];
 }
 
+async function downloadTelegramDocText(docInfo?: {
+  file_id?: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}): Promise<{ fileName: string; content: string } | null> {
+  const token = SERVER_CONFIG.telegram.botToken;
+  if (!token || !docInfo?.file_id) return null;
+  if (docInfo.file_size && docInfo.file_size > 512 * 1024) return null;
+  const fileName = String(docInfo.file_name || 'file.txt').trim();
+  if (!/\.(md|markdown|txt|csv|log)$/i.test(fileName) && !(docInfo.mime_type || '').startsWith('text/')) {
+    return null;
+  }
+  try {
+    const gf = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(docInfo.file_id)}`);
+    if (!gf.ok) return null;
+    const data = (await gf.json()) as { ok?: boolean; result?: { file_path?: string } };
+    const fp = data.result?.file_path;
+    if (!fp || fp.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(fp)) return null;
+    const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${fp}`);
+    if (!fileRes.ok) return null;
+    return { fileName, content: (await fileRes.text()).slice(0, 200_000) };
+  } catch {
+    return null;
+  }
+}
+
 export async function handleTelegramWebhookPayload(payload: {
   update_id?: number;
   message?: {
     chat?: { id: number };
     from?: { id: number; username?: string };
     text?: string;
+    caption?: string;
+    document?: {
+      file_id?: string;
+      file_name?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
   };
   callback_query?: {
     id: string;
@@ -614,6 +670,45 @@ export async function handleTelegramWebhookPayload(payload: {
   };
 }): Promise<{ ok: boolean; replies: string[] }> {
   const replies: string[] = [];
+
+  if (!isDatabaseConfigured) {
+    const rawMsg = payload.message;
+    const rawChatId = String(rawMsg?.chat?.id || rawMsg?.from?.id || '').trim();
+    const rawText = String(rawMsg?.text || rawMsg?.caption || '').trim();
+    const low = rawText.toLowerCase();
+    if (
+      rawChatId &&
+      (rawText.startsWith('/start') ||
+        rawText === '/help' ||
+        low === 'допомога' ||
+        rawText === '➕ Допомога')
+    ) {
+      replies.push(HELP_MESSAGE);
+      await sendTelegramMessage(rawChatId, HELP_MESSAGE, MAIN_REPLY_KEYBOARD);
+      await sendTelegramMessage(
+        rawChatId,
+        '🌐 Натисни кнопку нижче, щоб одразу увійти у вебзастосунок «Ритм Дня»:',
+        getWebAppInlineKeyboard()
+      );
+    } else if (
+      rawChatId &&
+      (rawText === '/web' ||
+        rawText === '/app' ||
+        rawText === '/site' ||
+        rawText === '🌐 Відкрити сайт' ||
+        /^(сайт|відкрити\s+сайт|вебзастосунок|застосунок|посилання)$/i.test(low))
+    ) {
+      const webMsg = `🌐 Посилання для входу у вебзастосунок «Ритм Дня»:\n${getWebAppUrl()}`;
+      replies.push(webMsg);
+      await sendTelegramMessage(rawChatId, webMsg, getWebAppInlineKeyboard());
+    } else if (payload.callback_query?.id) {
+      await answerCallbackQuery(
+        payload.callback_query.id,
+        'Відкрий вебзастосунок для синхронізації'
+      );
+    }
+    return { ok: true, replies };
+  }
 
   if (payload.callback_query?.data && payload.callback_query.from?.id) {
     const tgUserId = String(payload.callback_query.from.id);
@@ -662,13 +757,23 @@ export async function handleTelegramWebhookPayload(payload: {
   }
 
   const message = payload.message;
-  if (!message?.text || !message.from?.id) {
+  if ((!message?.text && !message?.document) || !message.from?.id) {
     return { ok: true, replies };
   }
 
   const tgUserId = String(message.from.id);
   const chatId = String(message.chat?.id || tgUserId);
-  const text = message.text.trim();
+  let docDownloaded: { fileName: string; content: string } | null = null;
+  if (message.document) {
+    docDownloaded = await downloadTelegramDocText(message.document);
+  }
+  const text = (docDownloaded ? `фідбек: ${docDownloaded.content}` : message.text || message.caption || '').trim();
+  if (!text) {
+    const msg = 'Файл прочитати не вдалося: підтримуються текстові файли .md, .txt, .csv до 512 КБ.';
+    replies.push(msg);
+    await sendTelegramMessage(chatId, msg);
+    return { ok: true, replies };
+  }
   const lowText = text.toLowerCase();
   const updateIdStr = payload.update_id ? String(payload.update_id) : null;
 
@@ -707,6 +812,11 @@ export async function handleTelegramWebhookPayload(payload: {
 
     replies.push(HELP_MESSAGE);
     await sendTelegramMessage(chatId, HELP_MESSAGE, MAIN_REPLY_KEYBOARD);
+    await sendTelegramMessage(
+      chatId,
+      '🌐 Натисни кнопку нижче, щоб одразу увійти у вебзастосунок «Ритм Дня»:',
+      getWebAppInlineKeyboard()
+    );
     return { ok: true, replies };
   }
 
@@ -729,6 +839,20 @@ export async function handleTelegramWebhookPayload(payload: {
       .where(eq(telegramLinks.id, link.id));
   }
 
+  // Web App direct link / button
+  if (
+    text === '/web' ||
+    text === '/app' ||
+    text === '/site' ||
+    text === '🌐 Відкрити сайт' ||
+    /^(сайт|відкрити\s+сайт|вебзастосунок|застосунок|посилання)$/i.test(lowText)
+  ) {
+    const webMsg = `🌐 Посилання для входу у вебзастосунок «Ритм Дня»:\n${getWebAppUrl()}`;
+    replies.push(webMsg);
+    await sendTelegramMessage(chatId, webMsg, getWebAppInlineKeyboard());
+    return { ok: true, replies };
+  }
+
   // Help / How-to
   if (
     text === '/help' ||
@@ -738,6 +862,11 @@ export async function handleTelegramWebhookPayload(payload: {
   ) {
     replies.push(HELP_MESSAGE);
     await sendTelegramMessage(chatId, HELP_MESSAGE, MAIN_REPLY_KEYBOARD);
+    await sendTelegramMessage(
+      chatId,
+      '🌐 Швидкий перехід у вебзастосунок:',
+      getWebAppInlineKeyboard()
+    );
     return { ok: true, replies };
   }
 
@@ -911,6 +1040,13 @@ export async function handleTelegramWebhookPayload(payload: {
       })
       .returning();
 
+    if (!createdTask?.id) {
+      const msg = 'Не вдалося зберегти завдання у базі даних.';
+      replies.push(msg);
+      await sendTelegramMessage(chatId, msg);
+      return { ok: false, replies };
+    }
+
     const msg = `✅ Завдання додано!\n📌 ${createdTask.title}\n📅 Дата: ${createdTask.scheduledDate}\n⏰ Дедлайн: ${formatDeadlineShort(createdTask.deadlineAt)}`;
     replies.push(msg);
     await sendTelegramMessage(chatId, msg, {
@@ -1041,6 +1177,8 @@ export async function handleTelegramWebhookPayload(payload: {
       })
       .returning();
 
+    if (!created?.id) continue;
+
     await db.insert(cards).values({
       userId: link.userId,
       wordId: created.id,
@@ -1058,7 +1196,9 @@ export async function handleTelegramWebhookPayload(payload: {
           .values({ userId: link.userId, name: cat.name, type: cat.type })
           .returning();
       }
-      await db.insert(wordCategories).values({ wordId: created.id, categoryId: catRow.id });
+      if (catRow?.id) {
+        await db.insert(wordCategories).values({ wordId: created.id, categoryId: catRow.id });
+      }
     }
 
     for (const syn of enriched.synonyms) {
@@ -1115,6 +1255,7 @@ export async function startTelegramBotPolling(): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         commands: [
+          { command: 'web', description: 'Відкрити вебзастосунок «Ритм Дня»' },
           { command: 'today', description: 'Розклад і завдання на сьогодні з дедлайнами' },
           { command: 'tomorrow', description: 'План і завдання на завтра' },
           { command: 'deadlines', description: 'Усі активні завдання та дедлайни' },
@@ -1129,6 +1270,16 @@ export async function startTelegramBotPolling(): Promise<void> {
     });
   } catch (err) {
     console.error('Telegram bot startup setup warning:', err);
+  }
+
+  // In database-offline preview mode, Telegram updates are pulled and persisted
+  // by the authenticated client via /api/telegram/proxy/poll-updates into Firestore.
+  // Running server-side getUpdates here would both fail on the mock DB and consume updates.
+  if (!isDatabaseConfigured) {
+    console.log(
+      `Telegram bot commands synced for @${SERVER_CONFIG.telegram.botUsername || 'bot'} (client proxy polling active)`
+    );
+    return;
   }
 
   let offset = 0;
@@ -1152,7 +1303,18 @@ export async function startTelegramBotPolling(): Promise<void> {
           ok: boolean;
           result?: Array<{
             update_id: number;
-            message?: { chat?: { id: number }; from?: { id: number; username?: string }; text?: string };
+            message?: {
+              chat?: { id: number };
+              from?: { id: number; username?: string };
+              text?: string;
+              caption?: string;
+              document?: {
+                file_id?: string;
+                file_name?: string;
+                mime_type?: string;
+                file_size?: number;
+              };
+            };
             callback_query?: {
               id: string;
               from?: { id: number };

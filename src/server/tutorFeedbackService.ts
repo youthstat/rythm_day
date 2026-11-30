@@ -139,6 +139,8 @@ export async function analyzeAndApplyTutorFeedback(params: {
       })
       .returning();
 
+    if (!createdWord?.id) continue;
+
     existingMap.set(key, createdWord);
     previousFeedbackWordSet.add(key);
 
@@ -163,7 +165,9 @@ export async function analyzeAndApplyTutorFeedback(params: {
           .values({ userId: params.userId, name: cat.name, type: cat.type })
           .returning();
       }
-      await db.insert(wordCategories).values({ wordId: createdWord.id, categoryId: catRow.id });
+      if (catRow?.id) {
+        await db.insert(wordCategories).values({ wordId: createdWord.id, categoryId: catRow.id });
+      }
     }
 
     for (const syn of enriched.synonyms) {

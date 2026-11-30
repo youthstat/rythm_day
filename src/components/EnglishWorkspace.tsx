@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { apiFetch, speakEnglishWord } from '../lib/api.ts';
 import { APP_CONFIG } from '../config/appConfig.ts';
 import { WEEKLY_B2_C1_LESSONS } from '../data/curriculumData.ts';
-import { matchGrammarRulesForTutorFeedback } from '../data/grammarData.ts';
+import {
+  buildWeeklyPlanFromFeedback,
+  BUILTIN_LATEST_MD_FEEDBACK_URL,
+} from '../lib/weeklyFeedbackGenerator.ts';
 import {
   buildAntonymOptionsForWord,
   buildSynonymOptionsForWord,
@@ -358,6 +361,10 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
   const [drillAnswers, setDrillAnswers] = useState<Record<string, string>>({});
   const [completingWeek, setCompletingWeek] = useState(false);
   const [weekFeedback, setWeekFeedback] = useState<string | null>(null);
+  const [weeklyMcqPicked, setWeeklyMcqPicked] = useState<Record<string, string>>({});
+  const [weeklyFixInputs, setWeeklyFixInputs] = useState<Record<string, string>>({});
+  const [weeklyFixChecked, setWeeklyFixChecked] = useState<Record<string, { ok: boolean; expected: string }>>({});
+  const [importingBuiltinMd, setImportingBuiltinMd] = useState(false);
 
   // Tutor Feedback Analyzer
   const [tutorInput, setTutorInput] = useState('');
@@ -920,6 +927,30 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
       setTutorError('Не вдалося прочитати вибраний файл.');
     }
     e.target.value = '';
+  };
+
+  const handleWeeklyMdUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      await submitTutorFeedbackText(text);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleImportBuiltinLatestMd = async () => {
+    setImportingBuiltinMd(true);
+    try {
+      const r = await fetch(BUILTIN_LATEST_MD_FEEDBACK_URL);
+      if (r.ok) {
+        const mdText = await r.text();
+        await submitTutorFeedbackText(mdText);
+      }
+    } finally {
+      setImportingBuiltinMd(false);
+    }
   };
 
   const handleDeleteTutorFeedback = async (id: number) => {
@@ -2378,7 +2409,7 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
             </div>
             <p className="text-xs leading-relaxed text-slate-300">
               Завантаж файл <strong>.md / .txt</strong> або встав текст фідбеку сюди чи надішли у Telegram-бот{' '}
-              <strong>@Eng_rythm_bot</strong>. Система бере слова з розділу <em>Words to learn</em> і правильні варіанти <em>Better</em> із <em>Words used incorrectly</em> (не додаючи заголовок файлу), а правила вплітає у вправи.
+              <strong>@{APP_CONFIG.telegramBotUsername}</strong>. Система бере слова з розділу <em>Words to learn</em> і правильні варіанти <em>Better</em> із <em>Words used incorrectly</em> (не додаючи заголовок файлу), а правила вплітає у вправи.
             </p>
 
             {/* File upload for .md / .txt tutor feedback */}
@@ -2610,57 +2641,198 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                 {weeklyMeta.grammarExplanationUk}
               </div>
 
-              {/* Dynamic Weekly Tutor Feedback Rules & Matched Lifehacks */}
-              {(tutorHistory.length > 0 || matchGrammarRulesForTutorFeedback(tutorHistory).length > 0) && (
-                <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-bold text-emerald-300">
-                        Нові правила тижня з твого фідбеку репетитора
-                      </p>
-                      {latestFeedback && (
-                        <p className="text-[11px] text-slate-400">
-                          Фокус фідбеку ({latestFeedback.date}): {latestFeedback.nextLessonTopicUk}
+              {/* Automatic Weekly Rules Generator from Latest .md Tutor Feedback */}
+              {(() => {
+                const weeklyPlan = buildWeeklyPlanFromFeedback(latestFeedback, tutorHistory);
+                return (
+                  <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-emerald-300">
+                          Автоматичний генератор правил тижня з останнього .md-фідбеку репетитора
                         </p>
-                      )}
-                    </div>
-                    <button
-                      onClick={() => setTab('grammar')}
-                      className="text-xs font-semibold text-emerald-400 hover:underline whitespace-nowrap"
-                    >
-                      Уся граматика й тренажери →
-                    </button>
-                  </div>
-
-                  {latestFeedback?.rulesJson && latestFeedback.rulesJson.length > 0 && (
-                    <div className="space-y-2">
-                      {latestFeedback.rulesJson.slice(0, 4).map((tr, rIdx) => (
-                        <div
-                          key={rIdx}
-                          className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs space-y-1"
+                        {weeklyPlan ? (
+                          <p className="text-[11px] text-slate-400">
+                            Згенеровано за фідбеком ({weeklyPlan.date}): {weeklyPlan.topicUk} · правил: {weeklyPlan.rules.length} · авто-вправ: {weeklyPlan.generatedExercises.length}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-400">
+                            Завантаж .md-файл фідбеку або надішли його в Telegram-бот @{APP_CONFIG.telegramBotUsername} — тижневі правила та вправи створяться автоматично.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="min-h-[34px] inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-600/70 px-3 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/50 whitespace-nowrap">
+                          <FileUp className="h-3.5 w-3.5" />
+                          Завантажити .md
+                          <input
+                            type="file"
+                            accept=".md,.txt,text/markdown,text/plain"
+                            onChange={handleWeeklyMdUpload}
+                            className="sr-only"
+                          />
+                        </label>
+                        {!weeklyPlan && (
+                          <button
+                            onClick={handleImportBuiltinLatestMd}
+                            disabled={importingBuiltinMd}
+                            className="min-h-[34px] rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {importingBuiltinMd ? 'Генерація...' : 'Згенерувати з Nov 30 .md'}
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setTab('grammar')}
+                          className="text-xs font-semibold text-emerald-400 hover:underline whitespace-nowrap"
                         >
-                          <p className="font-bold text-slate-100">{tr.titleUk}</p>
-                          {tr.wrongEn && tr.wrongEn !== '—' && (
-                            <p>
-                              <span className="text-rose-300">✗ {tr.wrongEn}</span> →{' '}
-                              <span className="font-semibold text-emerald-300">✓ {tr.betterEn}</span>
-                            </p>
-                          )}
-                          {tr.ruleUk && <p className="text-slate-300">{tr.ruleUk}</p>}
-                        </div>
-                      ))}
+                          5 тренажерів граматики →
+                        </button>
+                      </div>
                     </div>
-                  )}
 
-                  {matchGrammarRulesForTutorFeedback(tutorHistory).length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      <p className="text-[11px] font-semibold text-slate-300">
-                        Рекомендовані модулі нової граматики з лайфхаками:
-                      </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {matchGrammarRulesForTutorFeedback(tutorHistory)
-                          .slice(0, 4)
-                          .map((mr) => (
+                    {weeklyPlan && weeklyPlan.rules.length > 0 && (
+                      <div className="space-y-2">
+                        {weeklyPlan.rules.slice(0, 6).map((tr, rIdx) => (
+                          <div
+                            key={rIdx}
+                            className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs space-y-1"
+                          >
+                            <p className="font-bold text-slate-100">{tr.titleUk}</p>
+                            {tr.wrongEn && tr.wrongEn !== '—' && (
+                              <p>
+                                <span className="text-rose-300">✗ {tr.wrongEn}</span> →{' '}
+                                <span className="font-semibold text-emerald-300">✓ {tr.betterEn}</span>
+                              </p>
+                            )}
+                            {tr.ruleUk && <p className="text-slate-300">{tr.ruleUk}</p>}
+                            {tr.drillEn && (
+                              <p className="text-slate-400">
+                                <strong className="text-slate-200">Drill:</strong> {tr.drillEn}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {weeklyPlan && weeklyPlan.generatedExercises.length > 0 && (
+                      <div className="space-y-2.5 pt-2 border-t border-emerald-900/50">
+                        <p className="text-xs font-bold text-emerald-200">
+                          Автоматично згенеровані тижневі вправи з останнього .md ({weeklyPlan.generatedExercises.length}):
+                        </p>
+                        {weeklyPlan.generatedExercises.map((gx, gIdx) => {
+                          if (gx.type === 'mcq' && gx.options) {
+                            const picked = weeklyMcqPicked[gx.id];
+                            const ok = picked === gx.correctAnswer;
+                            return (
+                              <div
+                                key={gx.id}
+                                className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-2 text-xs"
+                              >
+                                <p className="text-[11px] font-semibold text-emerald-400">
+                                  {gIdx + 1}. {gx.titleUk}
+                                </p>
+                                <p className="text-slate-300">{gx.promptUk}</p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {gx.options.map((opt) => {
+                                    const selected = picked === opt;
+                                    const cls = !picked
+                                      ? 'border-slate-700 hover:bg-slate-800 text-slate-200'
+                                      : opt === gx.correctAnswer
+                                        ? 'border-emerald-600 bg-emerald-950/50 text-emerald-200'
+                                        : selected
+                                          ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                                          : 'border-slate-800 opacity-60';
+                                    return (
+                                      <button
+                                        key={opt}
+                                        onClick={() => setWeeklyMcqPicked((p) => ({ ...p, [gx.id]: opt }))}
+                                        className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-left font-semibold ${cls}`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {picked && (
+                                  <p className={ok ? 'text-emerald-400' : 'text-rose-300'}>
+                                    {ok ? '✓ Правильно! ' : `✗ Еталон: ${gx.correctAnswer}. `}
+                                    {gx.explanationUk}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          const fixRes = weeklyFixChecked[gx.id];
+                          return (
+                            <div
+                              key={gx.id}
+                              className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-2 text-xs"
+                            >
+                              <p className="text-[11px] font-semibold text-emerald-400">
+                                {gIdx + 1}. {gx.titleUk}
+                              </p>
+                              <p className="text-slate-400">{gx.promptUk}</p>
+                              <p className="text-sm font-semibold text-amber-200">{gx.questionEn}</p>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  value={weeklyFixInputs[gx.id] || ''}
+                                  onChange={(e) =>
+                                    setWeeklyFixInputs((p) => ({ ...p, [gx.id]: e.target.value }))
+                                  }
+                                  placeholder="Введи виправлений варіант англійською..."
+                                  className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100"
+                                />
+                                <button
+                                  onClick={() => {
+                                    const val = (weeklyFixInputs[gx.id] || '')
+                                      .trim()
+                                      .toLowerCase()
+                                      .replace(/’/g, "'")
+                                      .replace(/[.?!]+$/, '')
+                                      .replace(/\s+/g, ' ');
+                                    if (!val) return;
+                                    const valid = [
+                                      gx.correctAnswer,
+                                      ...(gx.acceptedAnswers || []),
+                                    ].map((x) =>
+                                      x
+                                        .trim()
+                                        .toLowerCase()
+                                        .replace(/’/g, "'")
+                                        .replace(/[.?!]+$/, '')
+                                        .replace(/\s+/g, ' ')
+                                    );
+                                    setWeeklyFixChecked((p) => ({
+                                      ...p,
+                                      [gx.id]: { ok: valid.includes(val), expected: gx.correctAnswer },
+                                    }));
+                                  }}
+                                  className="min-h-[38px] rounded-lg bg-slate-100 px-3.5 text-xs font-semibold text-slate-900 hover:bg-slate-200 whitespace-nowrap"
+                                >
+                                  Перевірити
+                                </button>
+                              </div>
+                              {fixRes && (
+                                <p className={fixRes.ok ? 'text-emerald-400' : 'text-rose-300'}>
+                                  {fixRes.ok ? '✓ Точно виправлено! ' : `✗ Еталон: ${fixRes.expected}. `}
+                                  {gx.explanationUk}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {weeklyPlan && weeklyPlan.matchedGrammarModules.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] font-semibold text-slate-300">
+                          Рекомендовані модулі нової граматики з лайфхаками:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {weeklyPlan.matchedGrammarModules.slice(0, 4).map((mr) => (
                             <button
                               key={mr.id}
                               onClick={() => setTab('grammar')}
@@ -2674,11 +2846,12 @@ export const EnglishWorkspace: React.FC<EnglishWorkspaceProps> = ({
                               </p>
                             </button>
                           ))}
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">

@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import { auth } from '../lib/firebase.ts';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, isBackendDatabaseOffline } from '../lib/api.ts';
 import {
+  APP_CONFIG,
   getStoredApiBaseUrl,
   isStaticLocalMode,
   resolveApiUrl,
@@ -57,6 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [sendingDigest, setSendingDigest] = useState(false);
   const [simInput, setSimInput] = useState('');
   const [simReplies, setSimReplies] = useState<string[]>([]);
+  const [syncingTg, setSyncingTg] = useState(false);
 
   // Centralized GitHub Pages / Backend Config
   const [apiBaseInput, setApiBaseInput] = useState(getStoredApiBaseUrl());
@@ -152,6 +154,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleSyncTg = async () => {
+    setSyncingTg(true);
+    setDigestResult(null);
+    try {
+      const res = await apiFetch<{ connected: boolean; syncedCount: number; message?: string }>(
+        '/api/telegram/sync',
+        { method: 'POST' }
+      );
+      setDigestResult(res.message || 'Синхронізацію виконано ✓');
+      await loadTg();
+      if (res.syncedCount > 0 || res.connected) {
+        onRefresh();
+      }
+    } catch (err: unknown) {
+      setDigestResult(err instanceof Error ? err.message : 'Не вдалося синхронізувати Telegram');
+    } finally {
+      setSyncingTg(false);
+    }
+  };
+
   const handleSimulateTg = async () => {
     if (!simInput.trim()) return;
     try {
@@ -174,7 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleDownloadBackup = async () => {
-    if (isStaticLocalMode() || !auth.currentUser) {
+    if (isStaticLocalMode() || !auth.currentUser || (await isBackendDatabaseOffline())) {
       const jsonText = exportLocalBackupJson();
       const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -214,6 +236,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSignOut = async () => {
     window.localStorage.removeItem('rytm_dnya_local_auth');
+    setStaticLocalMode(false);
     if (auth.currentUser) {
       await signOut(auth);
     }
@@ -387,12 +410,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <h2 className="text-base font-bold">Telegram-бот і нагадування</h2>
               </div>
               <a
-                href={`https://t.me/${tgStatus?.botUsername || 'Eng_rythm_bot'}`}
+                href={`https://t.me/${tgStatus?.botUsername || APP_CONFIG.telegramBotUsername}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
               >
-                @{tgStatus?.botUsername || 'Eng_rythm_bot'} ↗
+                @{tgStatus?.botUsername || APP_CONFIG.telegramBotUsername} ↗
               </a>
             </div>
 
@@ -400,20 +423,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <p className="font-semibold text-slate-800 dark:text-slate-100">
                 Що можна писати боту напряму в Telegram:
               </p>
-              <p>• Фідбек репетитора: <code>фідбек: текст від репетитора...</code> (або просто переслати фідбек)</p>
+              <p>• Фідбек репетитора: <code>фідбек: текст</code> або надішли <code>.md / .txt</code> файл</p>
+              <p>• Посилання на сайт у боті: <code>/web</code> або кнопка <code>🌐 Відкрити сайт</code></p>
               <p>• Завдання з дедлайном: <code>завдання на завтра: подивитись відео до 18:00</code></p>
               <p>• Точна дата: <code>/add 2026-12-01 | Назва | 2026-12-01 20:00</code></p>
               <p>• Розклад і дедлайни: <code>/today</code>, <code>/tomorrow</code>, <code>/deadlines</code> або <code>розклад</code></p>
               <p>• Слово в словник: <code>resilient - стійкий</code> (або <code>/list</code>, <code>/undo</code>)</p>
             </div>
 
-            <div className="text-xs text-slate-500">
-              Статус:{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {tgStatus?.link?.telegramUserId
-                  ? `Підключено (ID ${tgStatus.link.telegramUserId})`
-                  : 'Не підключено'}
-              </strong>
+            <div className="text-xs text-slate-500 space-y-1">
+              <div>
+                Чат:{' '}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {tgStatus?.link?.telegramUserId
+                    ? `Підключено (ID ${tgStatus.link.telegramUserId})`
+                    : 'Не підключено'}
+                </strong>
+              </div>
+              <div>
+                Токен бота на сервері:{' '}
+                <strong className={tgStatus?.webhookConfigured ? 'text-emerald-400' : 'text-amber-400'}>
+                  {tgStatus?.webhookConfigured
+                    ? 'Активний'
+                    : 'Потрібно додати TELEGRAM_BOT_TOKEN у Secrets середовища'}
+                </strong>
+              </div>
             </div>
 
             <div className="flex items-center gap-2">
@@ -448,6 +482,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="min-h-[44px] rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white dark:bg-slate-100 dark:text-slate-900"
               >
                 Підключити Telegram
+              </button>
+              <button
+                onClick={handleSyncTg}
+                disabled={syncingTg}
+                className="sm:col-span-2 min-h-[40px] rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+              >
+                {syncingTg ? 'Перевіряю бота...' : 'Перевірити підключення / Синхронізувати повідомлення з бота'}
               </button>
             </div>
 

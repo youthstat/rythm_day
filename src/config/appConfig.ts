@@ -59,7 +59,12 @@ export const APP_CONFIG = {
   targetLevelLabel: 'B2 → C1',
   timezone: 'Europe/Kyiv',
   basePath: import.meta.env.BASE_URL || './',
-  telegramBotUsername: String(import.meta.env.VITE_TELEGRAM_BOT_USERNAME || 'Eng_rythm_bot'),
+  telegramBotUsername: String(import.meta.env.VITE_TELEGRAM_BOT_USERNAME || 'EngHubRythm_bot'),
+  defaultTelegramChatId: '2122981574',
+  webAppUrl: String(
+    import.meta.env.VITE_APP_URL ||
+      'https://ais-pre-eigc5kdtslc2bg7fj7tsmd-722386284490.europe-west2.run.app'
+  ),
   defaultReminderTime: '20:00',
   developerPasscode: String(import.meta.env.VITE_DEVELOPER_PASSWORD || '12345'),
 };

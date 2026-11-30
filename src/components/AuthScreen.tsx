@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import React, { useEffect, useState } from 'react';
+import { getRedirectResult, signInWithPopup, signInWithRedirect } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
 import { isGitHubPagesHost, isStaticLocalMode, setStaticLocalMode } from '../config/appConfig.ts';
 import emblemImg from '../assets/images/daily_studio_emblem_1796024923387.jpg';
@@ -12,19 +12,42 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const staticRecommended = isGitHubPagesHost() || isStaticLocalMode();
+  const isGhPages = isGitHubPagesHost();
+  const staticRecommended = isGhPages || isStaticLocalMode();
+
+  useEffect(() => {
+    getRedirectResult(auth).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code || '';
+      if (code && code !== 'auth/no-auth-event') {
+        setError(`Помилка входу (${code}). Спробуй ще раз або увійди в автономний простір.`);
+      }
+    });
+  }, []);
 
   const handleSignIn = async () => {
     setLoading(true);
     setError(null);
     try {
       setStaticLocalMode(false);
+      window.localStorage.removeItem('rytm_dnya_local_auth');
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Не вдалося увійти';
-      setError(
-        `${message}. Якщо ти відкрила сайт на GitHub Pages, скористайся кнопкою «Увійти в автономний простір».`
-      );
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch {
+          setError('Браузер заблокував спливаюче вікно входу Google. Дозволь pop-up вікна для цього сайту або увійди в автономний простір.');
+        }
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Вікно входу було закрито до завершення авторизації.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError('Цей домен не додано до дозволених у Firebase Auth. Скористайся автономним простором або перевір налаштування домену.');
+      } else {
+        const message = err instanceof Error ? err.message : 'Не вдалося увійти';
+        setError(`${message}. Ти також можеш увійти в автономний простір.`);
+      }
     } finally {
       setLoading(false);
     }
@@ -74,13 +97,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
               </p>
             )}
 
-            {!staticRecommended && (
+            {!isGhPages && (
               <button
                 onClick={handleSignIn}
                 disabled={loading}
                 className="w-full min-h-[48px] inline-flex items-center justify-center gap-3 rounded-xl bg-emerald-700 px-6 py-3 text-base font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-60"
               >
-                <span>{loading ? 'Вхід...' : 'Увійти через Google (з хмарною базою)'}</span>
+                <span>{loading ? 'Вхід...' : 'Увійти через Google (з хмарною базою Firebase)'}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}
@@ -88,12 +111,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
             <button
               onClick={handleEnterLocal}
               className={`w-full min-h-[48px] inline-flex items-center justify-center gap-3 rounded-xl px-6 py-3 text-sm font-semibold transition-colors ${
-                staticRecommended
+                staticRecommended && isGhPages
                   ? 'bg-emerald-700 text-white hover:bg-emerald-800'
                   : 'border border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
               }`}
             >
-              <span>Увійти в автономний простір (GitHub Pages / локально)</span>
+              <span>Увійти в автономний простір (локально)</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
