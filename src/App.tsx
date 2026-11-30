@@ -14,6 +14,7 @@ import { ScreenwritingWorkspace } from './components/ScreenwritingWorkspace.tsx'
 import { ProgressView } from './components/ProgressView.tsx';
 import { NotesView } from './components/NotesView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { DeveloperWindowModal } from './components/DeveloperWindowModal.tsx';
 import { OfflineIndicator } from './hooks/usePWAInstall.tsx';
 import {
   BookMarked,
@@ -45,11 +46,11 @@ export default function App() {
   const [activeTrack, setActiveTrack] = useState<SubTrack>(null);
   const [englishInitialTab, setEnglishInitialTab] = useState<EnglishTab>('daily');
   const [deepLinkLessonId, setDeepLinkLessonId] = useState<number | null>(null);
+  const [devWindowOpen, setDevWindowOpen] = useState(false);
 
-  const [isDark, setIsDark] = useState(() => {
-    if (typeof document === 'undefined') return false;
-    return document.documentElement.classList.contains('dark');
-  });
+  useEffect(() => {
+    document.documentElement.classList.add('dark');
+  }, []);
 
   useEffect(() => {
     const checkHash = () => {
@@ -99,11 +100,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firebaseUser, localAuth]);
 
-  const toggleTheme = () => {
-    const next = !isDark;
-    setIsDark(next);
-    document.documentElement.classList.toggle('dark', next);
-  };
+
 
   const navigateTab = (tab: MainTab) => {
     setActiveTab(tab);
@@ -134,7 +131,7 @@ export default function App() {
 
   if (!authReady && !localAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-sm text-slate-400">
         Завантаження...
       </div>
     );
@@ -162,9 +159,9 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 pb-24 md:pb-12">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 md:pb-12">
       {/* Desktop Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md">
         <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
           <button
             onClick={() => navigateTab('today')}
@@ -219,6 +216,7 @@ export default function App() {
                 dashboard={dashboard}
                 onOpenTrack={openTrack}
                 onRefresh={fetchDashboard}
+                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
               />
             )}
 
@@ -229,6 +227,7 @@ export default function App() {
                 initialTab={englishInitialTab}
                 onBack={() => setActiveTrack(null)}
                 onRefresh={fetchDashboard}
+                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
               />
             )}
 
@@ -272,9 +271,8 @@ export default function App() {
             {activeTab === 'settings' && (
               <SettingsView
                 dashboard={dashboard}
-                isDark={isDark}
-                onToggleTheme={toggleTheme}
                 onRefresh={fetchDashboard}
+                onOpenDeveloperWindow={() => setDevWindowOpen(true)}
                 onSignOut={() => {
                   setLocalAuth(false);
                   setDashboard(null);
@@ -311,6 +309,11 @@ export default function App() {
           })}
         </div>
       </nav>
+
+      <DeveloperWindowModal
+        isOpen={devWindowOpen}
+        onClose={() => setDevWindowOpen(false)}
+      />
 
       <OfflineIndicator />
     </div>

@@ -12,14 +12,13 @@ import {
 import { exportLocalBackupJson, importLocalBackupJson } from '../lib/localStore.ts';
 import { PWAInstallButton } from '../hooks/usePWAInstall.tsx';
 import type { DashboardResponse, ScheduleItem } from '../types/app.ts';
-import { Bell, Download, Globe, LogOut, Moon, Send, Sun, Upload } from 'lucide-react';
+import { Bell, Code2, Download, Globe, LogOut, Send, Upload } from 'lucide-react';
 
 interface SettingsViewProps {
   dashboard: DashboardResponse;
-  isDark: boolean;
-  onToggleTheme: () => void;
   onRefresh: () => void;
   onSignOut?: () => void;
+  onOpenDeveloperWindow?: () => void;
 }
 
 interface TelegramStatusResponse {
@@ -37,10 +36,9 @@ interface TelegramStatusResponse {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   dashboard,
-  isDark,
-  onToggleTheme,
   onRefresh,
   onSignOut,
+  onOpenDeveloperWindow,
 }) => {
   const [accent, setAccent] = useState<'US' | 'UK'>(dashboard.user.accent);
   const [schedule, setSchedule] = useState<ScheduleItem[]>(dashboard.user.scheduleJson || []);
@@ -236,13 +234,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <PWAInstallButton />
-          <button
-            onClick={onToggleTheme}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-          >
-            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            {isDark ? 'Світла тема' : 'Темна тема'}
-          </button>
         </div>
       </div>
 
@@ -538,6 +529,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
                 {importMsg}
               </p>
+            )}
+
+            {onOpenDeveloperWindow && (
+              <button
+                onClick={onOpenDeveloperWindow}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-700/60 bg-emerald-950/30 text-sm font-semibold text-emerald-300 hover:bg-emerald-950/60"
+              >
+                <Code2 className="h-4 w-4" />
+                Відкрити вікно розробника
+              </button>
             )}
 
             <button

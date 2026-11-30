@@ -1,4 +1,4 @@
-import { db } from '../db/index.ts';
+import { db, isDatabaseConfigured } from '../db/index.ts';
 import {
   words,
   cards,
@@ -16,7 +16,6 @@ import { getKyivToday } from './wordfreq.ts';
 import { SERVER_CONFIG } from './config.ts';
 import { DEFAULT_ADAPTIVE_SETTINGS, DEFAULT_SCHEDULE } from '../db/users.ts';
 import { analyzeAndApplyTutorFeedback } from './tutorFeedbackService.ts';
-import { ipaOrWordToUkrainianReading } from '../lib/phonetics.ts';
 import crypto from 'crypto';
 
 type ReplyMarkup =
@@ -526,7 +525,7 @@ const HELP_MESSAGE = [
   '',
   '📝 Фідбек від репетитора:',
   '• Просто перешли або напиши новий фідбек репетитора сюди (або з префіксом «фідбек: ...»).',
-  '• Я заберу ВСІ слова та вирази з фідбеку (без ліміту й без повтору попередніх), сформую нові правила в стилі репетитора, додам транскрипцію «як читати» й наприкінці повідомлю, скільки слів знайдено і скільки опрацьовано.',
+  '• Я заберу слова та вирази з фідбеку (без ліміту й без повтору попередніх), сформую нові правила в стилі репетитора, додам англійську IPA-транскрипцію й наприкінці повідомлю, скільки слів знайдено і скільки опрацьовано.',
   '',
   '📌 Як додати завдання з дедлайном:',
   '• завдання: розібрати 5 фраз з англійської до 19:00',
@@ -541,12 +540,12 @@ const HELP_MESSAGE = [
   '• /done назва — позначити завдання виконаним',
   '',
   '📚 Додати слово у словник:',
-  '• resilient - стійкий (одразу додає IPA та як читати українською)',
+  '• resilient - стійкий (одразу додає англійську IPA-транскрипцію та приклади)',
   '• /list — останні 10 слів · /undo — скасувати останнє',
 ].join('\n');
 
 export async function runScheduledTelegramDigests(): Promise<void> {
-  if (!SERVER_CONFIG.telegram.botToken) return;
+  if (!isDatabaseConfigured || !SERVER_CONFIG.telegram.botToken) return;
   try {
     const today = getKyivToday();
     const nowTime = getKyivTimeString();
@@ -744,7 +743,7 @@ export async function handleTelegramWebhookPayload(payload: {
 
   if (text === '📝 Фідбек репетитора') {
     const promptMsg =
-      '📝 Надішли або перешли сюди повідомлення з новим фідбеком від репетитора (можна англійською чи українською).\n\nЯ автоматично:\n1) візьму ВСІ слова й вирази з нового фідбеку (без обмеження кількості, нічого не пропускаючи і без повторів із попередніх),\n2) створю нові граматичні правила та дрили у стилі репетитора,\n3) додам слова з транскрипцією «як читати» в ігри й переклад,\n4) наприкінці точно покажу, скільки слів знайдено й скільки опрацьовано.';
+      '📝 Надішли або перешли сюди повідомлення з новим фідбеком від репетитора (можна англійською чи українською).\n\nЯ автоматично:\n1) візьму слова й вирази з нового фідбеку (без обмеження кількості і без повторів із попередніх),\n2) створю нові граматичні правила та дрили у стилі репетитора,\n3) додам слова з англійською IPA-транскрипцією в ігри й переклад,\n4) наприкінці точно покажу, скільки слів знайдено й скільки опрацьовано.';
     replies.push(promptMsg);
     await sendTelegramMessage(chatId, promptMsg, MAIN_REPLY_KEYBOARD);
     return { ok: true, replies };
@@ -868,7 +867,7 @@ export async function handleTelegramWebhookPayload(payload: {
       linesOut.push('', `✨ Слова й вирази з цього фідбеку (${result.addedWords.length}):`);
       for (const aw of result.addedWords) {
         linesOut.push(
-          `• ${aw.en} [${aw.readingUk}] — ${aw.uk}${aw.exampleEn ? ` | Приклад: ${aw.exampleEn}` : ''}`
+          `• ${aw.en}${aw.ipa ? ` ${aw.ipa}` : ''} — ${aw.uk}${aw.exampleEn ? ` | Приклад: ${aw.exampleEn}` : ''}`
         );
       }
     }
@@ -1011,8 +1010,7 @@ export async function handleTelegramWebhookPayload(payload: {
     const finalUk = ukInput || enriched.suggestedTranslationUk || 'потребує перекладу';
     const needsReview = !ukInput;
 
-    const finalReadingUk =
-      enriched.readingUk || ipaOrWordToUkrainianReading(enriched.enNormalized || enInput, enriched.ipa);
+    const finalReadingUk = '';
 
     const [created] = await db
       .insert(words)
@@ -1074,7 +1072,6 @@ export async function handleTelegramWebhookPayload(payload: {
     const antNames = (enriched.antonyms || []).join(', ');
     const summary = [
       `✅ Додано в словник: ${created.en} ${created.ipa || ''} — ${created.uk}${needsReview ? ' [перевірити]' : ''}`,
-      `🗣 Як читати: ${created.readingUk}`,
       `Частотність: ${created.frequencyLabel} · Регістр: ${created.register}`,
       enriched.examples[0] ? `Приклад: ${enriched.examples[0].en}` : '',
       synNames ? `Синоніми: ${synNames}` : '',

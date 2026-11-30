@@ -8,13 +8,14 @@ import {
   tutorFeedbacks,
   mistakes,
   users,
+  developerProposals,
 } from '../db/schema.ts';
 import { eq, and, desc } from 'drizzle-orm';
 import { enrichWord } from './dictionary.ts';
 import { createNewDbCardData } from './fsrsService.ts';
 import { analyzeTutorFeedbackWithAi } from './aiExercises.ts';
 import { getKyivToday } from './wordfreq.ts';
-import { ipaOrWordToUkrainianReading } from '../lib/phonetics.ts';
+import { extractDeveloperProposalTitlesFromFeedback } from '../data/grammarData.ts';
 import type { TutorFeedbackWordToAdd } from '../types/app.ts';
 
 export function attachReadablePhonetics<T extends { en: string; ipa?: string | null; readingUk?: string | null }>(
@@ -22,7 +23,7 @@ export function attachReadablePhonetics<T extends { en: string; ipa?: string | n
 ): T & { readingUk: string } {
   return {
     ...item,
-    readingUk: item.readingUk?.trim() || ipaOrWordToUkrainianReading(item.en, item.ipa),
+    readingUk: '',
   };
 }
 
@@ -92,10 +93,7 @@ export async function analyzeAndApplyTutorFeedback(params: {
       dateStr: today,
     });
 
-    const finalReadingUk =
-      item.readingUk?.trim() ||
-      enriched.readingUk ||
-      ipaOrWordToUkrainianReading(cleanEn, enriched.ipa);
+    const finalReadingUk = '';
     const finalUk = item.uk?.trim() || enriched.suggestedTranslationUk || 'уточнити переклад';
 
     const examplesList: Array<{ en: string; uk: string }> = [];
@@ -221,6 +219,31 @@ export async function analyzeAndApplyTutorFeedback(params: {
       skippedPreviousCount,
     })
     .returning();
+
+  // Auto-save new rule/block creation proposals for the developer
+  const existingProposals = await db
+    .select()
+    .from(developerProposals)
+    .where(eq(developerProposals.userId, params.userId));
+  const existingTitleSet = new Set(existingProposals.map((p) => p.title.trim().toLowerCase()));
+  const newProposals = extractDeveloperProposalTitlesFromFeedback({
+    nextLessonTopicUk: analysis.nextLessonTopicUk,
+    grammarFocus: analysis.grammarFocus || [],
+    rules: analysis.rules || [],
+  });
+  for (const item of newProposals) {
+    const key = item.title.trim().toLowerCase();
+    if (!key || existingTitleSet.has(key)) continue;
+    existingTitleSet.add(key);
+    await db.insert(developerProposals).values({
+      userId: params.userId,
+      title: item.title,
+      category: item.category,
+      details: item.details,
+      source: 'tutor_feedback',
+      status: 'pending',
+    });
+  }
 
   return {
     feedback: savedFeedback,

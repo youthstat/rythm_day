@@ -24,4 +24,5 @@ export const SERVER_CONFIG = {
   },
   ownerEmail: process.env.OWNER_EMAIL || '',
   accessPasscode: process.env.APP_ACCESS_PASSCODE || '',
+  developerPassword: process.env.DEVELOPER_PASSWORD || '12345',
 } as const;

@@ -1,15 +1,20 @@
 import { APP_CONFIG } from '../config/appConfig.ts';
 import {
   WEEKLY_B2_C1_LESSONS,
-  FAMOUS_SCREENPLAY_ANALYSES,
+  RECOMMENDED_FILMS_TO_WATCH,
+  DEFAULT_CUSTOM_SECTIONS,
 } from '../data/curriculumData.ts';
-import { ipaOrWordToUkrainianReading } from './phonetics.ts';
+import {
+  DEFAULT_DEVELOPER_PROPOSALS,
+  extractDeveloperProposalTitlesFromFeedback,
+} from '../data/grammarData.ts';
 import { extractStructuredTutorFeedback } from './tutorFeedbackParser.ts';
 import type {
   DailyEnglishPack,
   DailyPlan,
   DashboardResponse,
   DebateItem,
+  DeveloperProposalItem,
   LessonItem,
   PersonalTaskItem,
   PhraseDrillItem,
@@ -17,6 +22,7 @@ import type {
   ScreenplayAnalysisNoteItem,
   SelfDevEntryItem,
   SingleTranslationCheckResult,
+  StoryIdeaItem,
   TutorFeedbackItem,
   UserProfile,
   WordItem,
@@ -52,9 +58,13 @@ interface LocalStoreState {
   debates: DebateItem[];
   selfDevEntries: SelfDevEntryItem[];
   screenplayNotes: ScreenplayAnalysisNoteItem[];
+  storyIdeas?: StoryIdeaItem[];
+  screenwritingDaily?: Record<string, { didWriteToday: boolean; analyzedAndRead: boolean; pagesWritten: number }>;
   notes: LocalNoteItem[];
   mistakes: LocalMistakeItem[];
   tutorFeedbacks: TutorFeedbackItem[];
+  developerProposals?: DeveloperProposalItem[];
+  developerProposalsSeeded?: boolean;
   completedLessonIds: number[];
   telegramReminderTime: string;
 }
@@ -90,13 +100,16 @@ function createInitialState(): LocalStoreState {
       timezone: APP_CONFIG.timezone,
       yogaGoalMinutes: 60,
       readingGoalPages: 10,
-      scheduleJson: [
+        scheduleJson: [
         { id: 'yoga', time: '07:30', title: 'Йога (відмітка дня)', duration: 'щодня', track: 'yoga' },
         { id: 'english', time: '09:00', title: 'Англійська B2→C1 · Слова дня, вправи, питання й фрази', duration: '45 хв', track: 'english' },
         { id: 'debates', time: '14:00', title: 'Дебати · 1 год спілкування та інсайти', duration: '60 хв', track: 'debates' },
         { id: 'self_dev', time: '19:00', title: 'Щось нове · Нотатка дня', duration: 'щодня', track: 'self_dev' },
-        { id: 'screenwriting', time: '20:30', title: 'Сценаристика · Розбір відомих фільмів', duration: '40 хв', track: 'screenwriting' },
+        { id: 'screenwriting', time: '20:30', title: 'Сценаристика · Розбір і 5+ сторінок', duration: '45 хв', track: 'screenwriting' },
       ],
+      customSectionsJson: DEFAULT_CUSTOM_SECTIONS,
+      watchedFilmsJson: [],
+      grammarCompletedIdsJson: [],
       adaptiveSettingsJson: {
         requestRetention: 0.9,
         highAccuracyNewLimit: 9,
@@ -123,9 +136,21 @@ function createInitialState(): LocalStoreState {
     debates: [],
     selfDevEntries: [],
     screenplayNotes: [],
+    storyIdeas: [],
+    screenwritingDaily: {},
     notes: [],
     mistakes: [],
     tutorFeedbacks: [],
+    developerProposals: DEFAULT_DEVELOPER_PROPOSALS.map((p, idx) => ({
+      id: 1000 + idx,
+      title: p.title,
+      category: p.category,
+      details: p.details,
+      source: p.source,
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    })),
+    developerProposalsSeeded: true,
     completedLessonIds: [],
     telegramReminderTime: APP_CONFIG.defaultReminderTime,
   };
@@ -140,7 +165,49 @@ function loadState(): LocalStoreState {
       saveState(init);
       return init;
     }
-    return JSON.parse(raw) as LocalStoreState;
+    const parsed = JSON.parse(raw) as LocalStoreState;
+    if (!parsed.user.customSectionsJson || parsed.user.customSectionsJson.length === 0) {
+      parsed.user.customSectionsJson = DEFAULT_CUSTOM_SECTIONS;
+    }
+    if (!Array.isArray(parsed.user.watchedFilmsJson)) {
+      parsed.user.watchedFilmsJson = [];
+    }
+    if (!Array.isArray(parsed.storyIdeas)) {
+      parsed.storyIdeas = [];
+    }
+    if (!parsed.screenwritingDaily) {
+      parsed.screenwritingDaily = {};
+    }
+    if (!Array.isArray(parsed.user.grammarCompletedIdsJson)) {
+      parsed.user.grammarCompletedIdsJson = [];
+    }
+    if (!parsed.developerProposalsSeeded) {
+      const existing = Array.isArray(parsed.developerProposals) ? parsed.developerProposals : [];
+      const seeded = DEFAULT_DEVELOPER_PROPOSALS.map((p) => ({
+        id: ++parsed.nextId,
+        title: p.title,
+        category: p.category,
+        details: p.details,
+        source: p.source,
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      }));
+      parsed.developerProposals = [...existing, ...seeded];
+      parsed.developerProposalsSeeded = true;
+      saveState(parsed);
+    }
+    // Clean up any accidentally imported header-title junk words from earlier parser
+    const beforeLen = parsed.words.length;
+    parsed.words = parsed.words
+      .filter((w) => {
+        const lower = (w.en || '').trim().toLowerCase();
+        return !/^english\s+feedback\b/i.test(lower) && !/^hard work vs luck debate/i.test(lower);
+      })
+      .map((w) => ({ ...w, readingUk: '' }));
+    if (parsed.words.length !== beforeLen) {
+      saveState(parsed);
+    }
+    return parsed;
   } catch {
     return createInitialState();
   }
@@ -240,16 +307,16 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   const today = getKyivTodayClient();
 
   const buildLocalDailyPack = (): DailyEnglishPack => {
-    const withPhonetics = state.words.map((w) => ({
+    const cleanedWords = state.words.map((w) => ({
       ...w,
-      readingUk: w.readingUk || ipaOrWordToUkrainianReading(w.en, w.ipa),
+      readingUk: '',
     }));
-    const newWords = withPhonetics.filter(
+    const newWords = cleanedWords.filter(
       (w) => w.status === 'нове' || (w.card?.reps ?? 0) === 0
     );
     const newIds = new Set(newWords.map((w) => w.id));
-    const reviewWords = withPhonetics.filter((w) => !newIds.has(w.id));
-    const phrases = withPhonetics.filter((w) => w.en.trim().includes(' '));
+    const reviewWords = cleanedWords.filter((w) => !newIds.has(w.id));
+    const phrases = cleanedWords.filter((w) => w.en.trim().includes(' '));
     const feedbacks = state.tutorFeedbacks || [];
     return {
       newWords,
@@ -266,7 +333,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const allLessons = buildLessons(state);
     const currentLesson = allLessons.find((l) => !l.completed) || allLessons[0];
     const dueCardsCount = state.words.filter(
-      (w) => !w.card?.due || new Date(w.card.due) <= new Date()
+      (w) => !w.card?.due || new Date(w.card.due).getTime() <= Date.now()
     ).length;
     const pack = buildLocalDailyPack();
 
@@ -301,7 +368,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       reviewWordsCount: pack.reviewWords.length,
       phrasesCount: pack.phrases.length,
       latestTutorFeedback: pack.latestTutorFeedback,
-      screenplayCount: FAMOUS_SCREENPLAY_ANALYSES.length,
+      screenplayCount: RECOMMENDED_FILMS_TO_WATCH.length,
     };
     return dash as T;
   }
@@ -309,6 +376,8 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path === '/api/me' && method === 'PATCH') {
     if (body.accent) state.user.accent = body.accent;
     if (Array.isArray(body.scheduleJson)) state.user.scheduleJson = body.scheduleJson;
+    if (Array.isArray(body.customSectionsJson)) state.user.customSectionsJson = body.customSectionsJson;
+    if (Array.isArray(body.watchedFilmsJson)) state.user.watchedFilmsJson = body.watchedFilmsJson;
     if (body.adaptiveSettingsJson) state.user.adaptiveSettingsJson = body.adaptiveSettingsJson;
     saveState(state);
     return state.user as T;
@@ -455,7 +524,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path === '/api/words' && method === 'GET') {
     return state.words.map((w) => ({
       ...w,
-      readingUk: w.readingUk || ipaOrWordToUkrainianReading(w.en, w.ipa),
+      readingUk: '',
     })) as T;
   }
   if (path === '/api/words/preview' && method === 'POST') {
@@ -487,7 +556,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         translationMatch: true,
         suggestedTranslationUk: null,
         ipa,
-        readingUk: ipaOrWordToUkrainianReading(en, ipa),
+        readingUk: '',
         audioUrl,
         isIpaAiGenerated: false,
         partOfSpeech,
@@ -501,7 +570,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         isAiEstimated: false,
         register: 'нейтральне',
         dataSource: ipa ? 'free_dictionary' : 'manual',
-        suggestedCategories: [{ name: 'B2–C1', type: 'рівень' }],
+        suggestedCategories: [{ name: en.includes(' ') ? 'сталий вираз' : 'B2–C1', type: en.includes(' ') ? 'тип' : 'рівень' }],
         synonyms: [],
         antonyms: [],
       },
@@ -525,13 +594,13 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       uk,
       whereFound: body.whereFound || null,
       ipa: body.ipa || null,
-      readingUk: body.readingUk || ipaOrWordToUkrainianReading(en, body.ipa),
+      readingUk: '',
       audioUrl: body.audioUrl || null,
       partOfSpeech: body.partOfSpeech || null,
       examplesJson: Array.isArray(body.examples) ? body.examples : [],
       collocationsJson: Array.isArray(body.collocations) ? body.collocations : [],
       antonymsJson: Array.isArray(body.antonyms) ? body.antonyms : [],
-      similarMistakesJson: [],
+      similarMistakesJson: Array.isArray(body.similarMistakes) ? body.similarMistakes : [],
       zipfScore: body.zipfScore ?? null,
       frequencyLabel: body.frequencyLabel || 'Інколи',
       isNgsl: Boolean(body.isNgsl),
@@ -543,6 +612,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       dataSource: body.dataSource || 'manual',
       status: 'нове',
       correctDaysJson: [],
+      recentErrorDatesJson: [],
       sentenceSuccessCount: 0,
       createdAt: new Date().toISOString(),
       synonyms: Array.isArray(body.synonyms) ? body.synonyms : [],
@@ -559,11 +629,22 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     saveState(state);
     return created as T;
   }
+  if (path === '/api/words/clear' && method === 'DELETE') {
+    state.words = [];
+    saveState(state);
+    return { ok: true } as T;
+  }
+  if (path === '/api/words/bulk-delete' && method === 'POST') {
+    const idSet = new Set<number>(Array.isArray(body.ids) ? body.ids.map(Number) : []);
+    state.words = state.words.filter((w) => !idSet.has(w.id));
+    saveState(state);
+    return { ok: true } as T;
+  }
   if (path.startsWith('/api/words/') && method === 'PATCH') {
     const id = Number(path.split('/').pop());
     const idx = state.words.findIndex((w) => w.id === id);
     if (idx !== -1) {
-      state.words[idx] = { ...state.words[idx], ...body };
+      state.words[idx] = { ...state.words[idx], ...body, readingUk: '' };
       saveState(state);
       return state.words[idx] as T;
     }
@@ -582,7 +663,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
     const due = state.words
       .filter((w) => !w.card?.due || new Date(w.card.due).getTime() <= now)
       .map((w) => ({
-        word: { ...w, readingUk: w.readingUk || ipaOrWordToUkrainianReading(w.en, w.ipa) },
+        word: { ...w, readingUk: '' },
         card: w.card || { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0 },
       }));
     return due as T;
@@ -601,6 +682,9 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       lapses: rating === 1 ? (w.card?.lapses || 0) + 1 : w.card?.lapses || 0,
       state: rating === 1 ? 3 : 2,
     };
+    if (rating === 1) {
+      w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
+    }
     w.status = rating === 1 ? 'не знаю' : rating >= 3 ? 'вивчила' : 'вчу';
     saveState(state);
     return { card: w.card, word: w } as T;
@@ -623,6 +707,30 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
 
   if (path === '/api/exercises/attempt' && method === 'POST') {
+    const wordId = typeof body.wordId === 'number' ? body.wordId : null;
+    const isCorrect = Boolean(body.isCorrect);
+    if (wordId) {
+      const w = state.words.find((x) => x.id === wordId);
+      if (w) {
+        if (!isCorrect) {
+          w.status = 'не знаю';
+          w.needsReview = true;
+          w.recentErrorDatesJson = [...(w.recentErrorDatesJson || []), today];
+          if (w.card) {
+            w.card.lapses = (w.card.lapses || 0) + 1;
+          }
+        } else {
+          const daysSet = new Set(w.correctDaysJson || []);
+          daysSet.add(today);
+          w.correctDaysJson = Array.from(daysSet);
+          if (w.status === 'нове' || w.status === 'не знаю') {
+            w.status = 'вчу';
+            w.needsReview = false;
+          }
+        }
+        saveState(state);
+      }
+    }
     return { ok: true } as T;
   }
 
@@ -718,7 +826,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
           id: `up_${i}`,
           phraseEn: w.en,
           ipa: w.ipa || '',
-          readingUk: w.readingUk || ipaOrWordToUkrainianReading(w.en, w.ipa),
+          readingUk: '',
           meaningUk: w.uk,
           situationUk: 'Фраза з твого словника / фідбеку репетитора',
           promptUk: `Переклади з цією фразою: «У цьому обговоренні важливо врахувати "${w.uk}"»`,
@@ -732,7 +840,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         id: 'lp_1',
         phraseEn: 'be at odds with',
         ipa: '/bi æt ɒdz wɪð/',
-        readingUk: 'бі ет ОДЗ віз',
+        readingUk: '',
         meaningUk: 'суперечити, розходитися в поглядах',
         situationUk: 'Дебати та рецензії',
         promptUk: 'Його нова позиція повністю суперечить попереднім заявам.',
@@ -744,7 +852,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         id: 'lp_2',
         phraseEn: 'read between the lines',
         ipa: '/riːd bɪˈtwiːn ðə laɪnz/',
-        readingUk: 'рід бі-ТВІН зе ЛАЙНЗ',
+        readingUk: '',
         meaningUk: 'читати між рядків',
         situationUk: 'Аналіз фільмів і діалогів',
         promptUk: 'Щоб зрозуміти підтекст цієї сцени, доведеться читати між рядків.',
@@ -801,7 +909,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         continue;
       }
       previousSet.add(key);
-      const readingUk = item.readingUk || ipaOrWordToUkrainianReading(item.en);
+      const readingUk = '';
       state.words.unshift({
         id: ++state.nextId,
         en: item.en,
@@ -814,7 +922,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         examplesJson: item.exampleEn ? [{ en: item.exampleEn, uk: item.uk || '' }] : [],
         collocationsJson: [],
         antonymsJson: [],
-        similarMistakesJson: [],
+        similarMistakesJson: item.reasonUk ? [item.reasonUk] : [],
         zipfScore: null,
         frequencyLabel: 'Інколи',
         isNgsl: false,
@@ -826,6 +934,7 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
         dataSource: 'tutor_feedback',
         status: 'нове',
         correctDaysJson: [],
+        recentErrorDatesJson: [],
         sentenceSuccessCount: 0,
         createdAt: new Date().toISOString(),
         card: { due: new Date().toISOString(), scheduledDays: 0, reps: 0, lapses: 0, state: 0 },
@@ -883,6 +992,31 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       createdAt: new Date().toISOString(),
     };
     state.tutorFeedbacks = [fb, ...(state.tutorFeedbacks || [])];
+
+    // Auto-log missing/new grammar & rule block proposals for developer
+    const proposedList = extractDeveloperProposalTitlesFromFeedback({
+      nextLessonTopicUk: fb.nextLessonTopicUk,
+      grammarFocus: fb.grammarFocusJson || [],
+      rules: fb.rulesJson || [],
+    });
+    const currentProps = state.developerProposals || [];
+    const existingPropKeys = new Set(currentProps.map((p) => p.title.trim().toLowerCase()));
+    for (const item of proposedList) {
+      const k = item.title.trim().toLowerCase();
+      if (!k || existingPropKeys.has(k)) continue;
+      existingPropKeys.add(k);
+      currentProps.unshift({
+        id: ++state.nextId,
+        title: item.title,
+        category: item.category,
+        details: item.details,
+        source: 'tutor_feedback',
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+    }
+    state.developerProposals = currentProps;
+
     saveState(state);
     return {
       feedback: fb,
@@ -902,18 +1036,82 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   }
 
   if (path === '/api/screenwriting' && method === 'GET') {
+    const watchedFilms = state.user.watchedFilmsJson || [];
+    const watchedSet = new Set(watchedFilms.map((f) => f.trim().toLowerCase()));
+    const recommendedFilms = RECOMMENDED_FILMS_TO_WATCH.filter(
+      (f) => !watchedSet.has(f.title.trim().toLowerCase())
+    ).slice(0, 8);
+    const todayNotes = state.screenplayNotes.filter((n) => n.date === today);
+    const savedDaily = state.screenwritingDaily?.[today];
+    const pagesToday =
+      savedDaily?.pagesWritten ??
+      todayNotes.reduce((sum, n) => sum + (Number(n.pagesWritten) || 0), 0);
+    const todayPlan = ensureTodayPlan(state);
+
     return {
-      breakdowns: FAMOUS_SCREENPLAY_ANALYSES,
+      recommendedFilms,
+      watchedFilms,
       analysisNotes: state.screenplayNotes,
+      storyIdeas: state.storyIdeas || [],
+      todayChecklist: {
+        date: today,
+        didWriteToday: savedDaily?.didWriteToday ?? (todayPlan.scriptDone || pagesToday >= 5),
+        analyzedAndRead: savedDaily?.analyzedAndRead ?? (todayPlan.scriptDone || todayNotes.length > 0),
+        pagesWritten: pagesToday,
+        scriptDone: todayPlan.scriptDone,
+      },
     } as T;
   }
+  if (path === '/api/screenwriting/watch-film' && method === 'POST') {
+    const filmTitle = String(body.filmTitle || '').trim();
+    const currentWatched = state.user.watchedFilmsJson || [];
+    const nextWatched = currentWatched.some((f) => f.toLowerCase() === filmTitle.toLowerCase())
+      ? currentWatched
+      : [...currentWatched, filmTitle];
+    state.user.watchedFilmsJson = nextWatched;
+    saveState(state);
+    const watchedSet = new Set(nextWatched.map((f) => f.trim().toLowerCase()));
+    const recommendedFilms = RECOMMENDED_FILMS_TO_WATCH.filter(
+      (f) => !watchedSet.has(f.title.trim().toLowerCase())
+    ).slice(0, 8);
+    return { watchedFilms: nextWatched, recommendedFilms } as T;
+  }
+  if (path === '/api/screenwriting/daily-check' && method === 'POST') {
+    const pagesWritten = Number(body.pagesWritten || 0);
+    const didWriteToday = Boolean(body.didWriteToday);
+    const analyzedAndRead = Boolean(body.analyzedAndRead);
+    if (!state.screenwritingDaily) state.screenwritingDaily = {};
+    state.screenwritingDaily[today] = { didWriteToday, analyzedAndRead, pagesWritten };
+    const plan = ensureTodayPlan(state);
+    plan.scriptDone =
+      typeof body.done === 'boolean'
+        ? body.done
+        : (didWriteToday && analyzedAndRead && pagesWritten >= 5);
+    saveState(state);
+    return { plan, pagesWritten, didWriteToday, analyzedAndRead } as T;
+  }
   if (path === '/api/screenwriting/analysis-note' && method === 'POST') {
+    const answersJson =
+      body.answersJson && typeof body.answersJson === 'object' ? body.answersJson : null;
+    const rawObs = String(body.observations || '').trim();
+    const builtFromAnswers = answersJson
+      ? Object.values(answersJson as Record<string, string>)
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
+    const observations = rawObs || builtFromAnswers;
+    const pagesWritten = Math.max(0, Number(body.pagesWritten || 0));
     const created: ScreenplayAnalysisNoteItem = {
       id: ++state.nextId,
       filmTitle: String(body.filmTitle || '').trim(),
       date: body.date || today,
-      observations: String(body.observations || '').trim(),
+      observations,
       keyTakeaway: body.keyTakeaway || null,
+      answersJson,
+      pagesWritten,
+      didWriteToday: Boolean(body.didWriteToday ?? pagesWritten >= 5),
+      analyzedAndRead: Boolean(body.analyzedAndRead ?? true),
       createdAt: new Date().toISOString(),
     };
     state.screenplayNotes.unshift(created);
@@ -923,8 +1121,8 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
       id: ++state.nextId,
       date: created.date,
       track: 'screenwriting',
-      title: `Сценарій: ${created.filmTitle}`,
-      content: `${created.observations}${created.keyTakeaway ? `\n\nГоловний прийом: ${created.keyTakeaway}` : ''}`,
+      title: `Сценарій: ${created.filmTitle}${pagesWritten ? ` (${pagesWritten} стор.)` : ''}`,
+      content: `${created.observations}${created.keyTakeaway ? `\n\nГоловний інсайт: ${created.keyTakeaway}` : ''}`,
     });
     saveState(state);
     return created as T;
@@ -932,6 +1130,46 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
   if (path.startsWith('/api/screenwriting/analysis-note/') && method === 'DELETE') {
     const id = Number(path.split('/').pop());
     state.screenplayNotes = state.screenplayNotes.filter((n) => n.id !== id);
+    saveState(state);
+    return { ok: true } as T;
+  }
+
+  // Story Ideas ("Мої ідеї")
+  if (path === '/api/story-ideas' && method === 'GET') {
+    return (state.storyIdeas || []) as T;
+  }
+  if (path === '/api/story-ideas' && method === 'POST') {
+    const idea: StoryIdeaItem = {
+      id: ++state.nextId,
+      title: String(body.title || '').trim(),
+      shortPlot: String(body.shortPlot || '').trim(),
+      genreOrFormat: body.genreOrFormat ? String(body.genreOrFormat).trim() : null,
+      notes: body.notes ? String(body.notes).trim() : null,
+      status: String(body.status || 'нова'),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    state.storyIdeas = [idea, ...(state.storyIdeas || [])];
+    saveState(state);
+    return idea as T;
+  }
+  if (path.startsWith('/api/story-ideas/') && method === 'PATCH') {
+    const id = Number(path.split('/').pop());
+    const idx = (state.storyIdeas || []).findIndex((x) => x.id === id);
+    if (idx !== -1 && state.storyIdeas) {
+      state.storyIdeas[idx] = {
+        ...state.storyIdeas[idx],
+        ...body,
+        updatedAt: new Date().toISOString(),
+      };
+      saveState(state);
+      return state.storyIdeas[idx] as T;
+    }
+    throw new Error('Ідею не знайдено');
+  }
+  if (path.startsWith('/api/story-ideas/') && method === 'DELETE') {
+    const id = Number(path.split('/').pop());
+    state.storyIdeas = (state.storyIdeas || []).filter((x) => x.id !== id);
     saveState(state);
     return { ok: true } as T;
   }
@@ -1019,6 +1257,71 @@ export async function handleLocalApiRequest<T>(url: string, options: RequestInit
 
   if (path === '/api/backup' && method === 'GET') {
     return state as T;
+  }
+
+  // Grammar rule completion
+  if (path === '/api/grammar/complete' && method === 'POST') {
+    const ruleId = String(body.ruleId || '').trim();
+    const list = new Set(state.user.grammarCompletedIdsJson || []);
+    const shouldComplete = typeof body.completed === 'boolean' ? body.completed : !list.has(ruleId);
+    if (shouldComplete) {
+      list.add(ruleId);
+      const plan = ensureTodayPlan(state);
+      plan.englishDone = true;
+    } else {
+      list.delete(ruleId);
+    }
+    state.user.grammarCompletedIdsJson = Array.from(list);
+    saveState(state);
+    return { grammarCompletedIdsJson: state.user.grammarCompletedIdsJson } as T;
+  }
+
+  // Developer Window (Config Password + DB Proposals)
+  if (path === '/api/developer/verify' && method === 'POST') {
+    const entered = String(body.password || '').trim();
+    const ok = entered === APP_CONFIG.developerPasscode;
+    if (!ok) {
+      throw new Error('Невірний пароль розробника');
+    }
+    return { ok: true } as T;
+  }
+  if (path === '/api/developer/proposals' && method === 'GET') {
+    return (state.developerProposals || []) as T;
+  }
+  if (path === '/api/developer/proposals' && method === 'POST') {
+    const title = String(body.title || '').trim();
+    if (!title) throw new Error('Вкажіть назву пропозиції або блоку для створення');
+    const created: DeveloperProposalItem = {
+      id: ++state.nextId,
+      title,
+      category: String(body.category || 'Граматика').trim(),
+      details: body.details ? String(body.details).trim() : null,
+      source: String(body.source || 'user'),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    state.developerProposals = [created, ...(state.developerProposals || [])];
+    saveState(state);
+    return created as T;
+  }
+  if (path.startsWith('/api/developer/proposals/') && method === 'PATCH') {
+    const id = Number(path.split('/').pop());
+    const idx = (state.developerProposals || []).findIndex((p) => p.id === id);
+    if (idx === -1 || !state.developerProposals) throw new Error('Пропозицію не знайдено');
+    state.developerProposals[idx] = {
+      ...state.developerProposals[idx],
+      ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
+      ...(typeof body.details === 'string' ? { details: body.details.trim() || null } : {}),
+      ...(body.status === 'pending' || body.status === 'done' ? { status: body.status } : {}),
+    };
+    saveState(state);
+    return state.developerProposals[idx] as T;
+  }
+  if (path.startsWith('/api/developer/proposals/') && method === 'DELETE') {
+    const id = Number(path.split('/').pop());
+    state.developerProposals = (state.developerProposals || []).filter((p) => p.id !== id);
+    saveState(state);
+    return { ok: true } as T;
   }
 
   throw new Error('Ця функція потребує підключеного бекенд-сервера (налаштовується у Налаштуваннях).');

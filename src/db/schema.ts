@@ -37,6 +37,7 @@ export const users = pgTable('users', {
     }>
   >(),
   watchedFilmsJson: jsonb('watched_films_json').$type<string[]>(),
+  grammarCompletedIdsJson: jsonb('grammar_completed_ids_json').$type<string[]>(),
   adaptiveSettingsJson: jsonb('adaptive_settings_json').$type<{
     requestRetention: number;
     highAccuracyNewLimit: number;
@@ -465,6 +466,19 @@ export const tutorFeedbacks = pgTable('tutor_feedbacks', {
   foundCount: integer('found_count').notNull().default(0),
   processedCount: integer('processed_count').notNull().default(0),
   skippedPreviousCount: integer('skipped_previous_count').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const developerProposals = pgTable('developer_proposals', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  title: text('title').notNull(),
+  category: text('category').notNull().default('Граматика й блоки'),
+  details: text('details'),
+  source: text('source').notNull().default('system'),
+  status: text('status').notNull().default('pending'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

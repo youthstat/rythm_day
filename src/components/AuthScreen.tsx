@@ -37,9 +37,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex items-center justify-center p-4 sm:p-8">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-8">
       <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 sm:p-10 dark:border-slate-800 dark:bg-slate-900">
+        <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-10">
           <div>
             <div className="flex items-center gap-4">
               <img
@@ -62,8 +62,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
               Англійська B2→C1, йога, дебати, «Щось нове», сценаристика.
             </h2>
 
-            <p className="mt-4 text-base leading-relaxed text-slate-600 dark:text-slate-300">
-              Нові слова та повторення зі словника, транскрипція «як читати англійську», переклад тексту й питальних речень із поясненням помилок, вправи на фрази й аналіз щоденного фідбеку від репетитора в Telegram.
+            <p className="mt-4 text-base leading-relaxed text-slate-300">
+              Нові слова та повторення зі словника, англійська IPA-транскрипція, переклад тексту й питальних речень із поясненням помилок, вправи на фрази, 6 ігор зі слів і розбір щоденного фідбеку від репетитора.
             </p>
           </div>
 
@@ -104,7 +104,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
             {
               icon: Sparkles,
               title: 'Англійська B2 → C1 · Слова дня й фідбек',
-              desc: 'Нові слова й повторення зі словника, як читати англійську, переклад текстів і питань, фрази та розбір порад репетитора.',
+              desc: 'Нові слова й повторення зі словника, англійська IPA-транскрипція, переклад текстів і питань, фрази та розбір порад репетитора.',
             },
             {
               icon: MessageCircle,
@@ -118,8 +118,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterLocalMode }) => {
             },
             {
               icon: Feather,
-              title: 'Сценаристика · Розбір фільмів',
-              desc: 'Приклади аналізу культових сцен і підказки, що саме там побачити.',
+              title: 'Сценаристика · Розбір і ідеї',
+              desc: 'Трекер 5+ сторінок на день, власні інсайти щодо фільмів та банк сюжетних ідей.',
             },
             {
               icon: Sun,

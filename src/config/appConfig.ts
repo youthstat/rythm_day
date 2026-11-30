@@ -61,4 +61,5 @@ export const APP_CONFIG = {
   basePath: import.meta.env.BASE_URL || './',
   telegramBotUsername: String(import.meta.env.VITE_TELEGRAM_BOT_USERNAME || 'Eng_rythm_bot'),
   defaultReminderTime: '20:00',
+  developerPasscode: String(import.meta.env.VITE_DEVELOPER_PASSWORD || '12345'),
 };

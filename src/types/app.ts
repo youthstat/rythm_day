@@ -14,6 +14,16 @@ export interface AdaptiveSettings {
   telegramReminderTime: string;
 }
 
+export interface CustomSectionConfig {
+  id: string;
+  key: string;
+  title: string;
+  subtitle: string;
+  goalText: string;
+  visible: boolean;
+  isCustom?: boolean;
+}
+
 export interface UserProfile {
   id: number;
   uid: string;
@@ -27,6 +37,9 @@ export interface UserProfile {
   readingGoalPages: number;
   scheduleJson: ScheduleItem[] | null;
   adaptiveSettingsJson: AdaptiveSettings | null;
+  customSectionsJson?: CustomSectionConfig[] | null;
+  watchedFilmsJson?: string[] | null;
+  grammarCompletedIdsJson?: string[] | null;
 }
 
 export interface DailyPlan {
@@ -81,7 +94,22 @@ export interface ScreenplayAnalysisNoteItem {
   date: string;
   observations: string;
   keyTakeaway: string | null;
+  answersJson?: Record<string, string> | null;
+  pagesWritten?: number;
+  didWriteToday?: boolean;
+  analyzedAndRead?: boolean;
   createdAt?: string;
+}
+
+export interface StoryIdeaItem {
+  id: number;
+  title: string;
+  shortPlot: string;
+  genreOrFormat: string | null;
+  notes: string | null;
+  status: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface WordCategoryItem {
@@ -122,6 +150,7 @@ export interface WordItem {
   dataSource: string;
   status: string;
   correctDaysJson: string[] | null;
+  recentErrorDatesJson?: string[] | null;
   sentenceSuccessCount: number;
   createdAt: string;
   categories?: WordCategoryItem[];
@@ -265,4 +294,53 @@ export interface DashboardResponse {
   phrasesCount: number;
   latestTutorFeedback: TutorFeedbackItem | null;
   screenplayCount: number;
+}
+
+export type GrammarCategory =
+  | 'Базова точність'
+  | 'Дієслова й часи'
+  | 'Питання й структура'
+  | 'Артиклі й іменники'
+  | 'Прийменники й лексика B2→C1';
+
+export interface GrammarExerciseItem {
+  id: string;
+  type: 'mcq' | 'fix';
+  promptUk: string;
+  questionEn: string;
+  options?: string[];
+  correctAnswer: string;
+  acceptedAnswers?: string[];
+  explanationUk: string;
+}
+
+export interface GrammarRuleModule {
+  id: string;
+  orderNum: number;
+  category: GrammarCategory;
+  level: 'A2–B2' | 'B2' | 'B2→C1';
+  titleUk: string;
+  shortFormulaEn: string;
+  ruleSummaryUk: string;
+  whyHardForUkrainiansUk: string;
+  lifehackUk: string;
+  speakingTipUk?: string;
+  wrongRightPairs: Array<{ wrong: string; right: string; noteUk?: string }>;
+  referenceTable?: {
+    titleUk: string;
+    headers: string[];
+    rows: string[][];
+  };
+  exercises: GrammarExerciseItem[];
+  feedbackKeywords?: string[];
+}
+
+export interface DeveloperProposalItem {
+  id: number;
+  title: string;
+  category: string;
+  details: string | null;
+  source: string;
+  status: 'pending' | 'done';
+  createdAt?: string;
 }

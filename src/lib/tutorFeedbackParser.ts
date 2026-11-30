@@ -1,4 +1,3 @@
-import { ipaOrWordToUkrainianReading } from './phonetics.ts';
 import type { TutorFeedbackWordToAdd, TutorRuleItem } from '../types/app.ts';
 
 export interface StructuredTutorFeedback {
@@ -90,7 +89,7 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
         en,
         uk,
         ipa: '',
-        readingUk: ipaOrWordToUkrainianReading(en),
+        readingUk: '',
         isPhrase: en.includes(' '),
         reasonUk: 'Зі списку репетитора (Words to learn)',
         ...(exampleEn ? { exampleEn } : {}),
@@ -117,7 +116,7 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
       en,
       uk: ukPart,
       ipa: '',
-      readingUk: ipaOrWordToUkrainianReading(en),
+      readingUk: '',
       isPhrase: en.includes(' '),
       reasonUk: 'Зі списку репетитора',
       ...(exampleEn ? { exampleEn } : {}),
@@ -147,7 +146,7 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
       en,
       uk,
       ipa: '',
-      readingUk: ipaOrWordToUkrainianReading(en),
+      readingUk: '',
       isPhrase: en.includes(' '),
       reasonUk: 'Зі списку репетитора (Words to learn)',
       ...(exampleEn ? { exampleEn } : {}),
@@ -165,7 +164,7 @@ function parseWordsTableRow(line: string): TutorFeedbackWordToAdd | null {
       en: cleaned,
       uk: '',
       ipa: '',
-      readingUk: ipaOrWordToUkrainianReading(cleaned),
+      readingUk: '',
       isPhrase: cleaned.includes(' '),
       reasonUk: 'Зі списку репетитора (Words to learn)',
     };
@@ -272,12 +271,44 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
     }
   }
 
+  const isJunkHeaderTerm = (raw: string) => {
+    const lower = normalizeWordKey(raw);
+    return (
+      !lower ||
+      /^english\s+feedback\b/i.test(lower) ||
+      /^recommendations\b/i.test(lower) ||
+      /^words\s+to\s+learn\b/i.test(lower) ||
+      /^words\s+used\s+incorrectly\b/i.test(lower) ||
+      /^where\s+i\s+went\s+wrong\b/i.test(lower)
+    );
+  };
+
   const pushWord = (item: TutorFeedbackWordToAdd | null) => {
     if (!item || !item.en) return;
+    if (isJunkHeaderTerm(item.en)) return;
     const key = normalizeWordKey(item.en);
     if (!key || seenWordKeys.has(key)) return;
     seenWordKeys.add(key);
     wordsToLearn.push(item);
+  };
+
+  const pushBetterExpressions = (wrong: string, betterRaw: string, why: string) => {
+    const candidates = betterRaw
+      .split(/\s+\/\s+|\s+or\s+/i)
+      .map((c) => stripMarkdownFormatting(c).replace(/^["“«']+|["”»']+$/g, '').trim())
+      .filter((c) => c && hasLatin(c) && !hasCyrillic(c) && c.length >= 2 && c.split(/\s+/).length <= 6);
+
+    for (const candidate of candidates) {
+      pushWord({
+        en: candidate,
+        uk: '',
+        ipa: '',
+        readingUk: '',
+        isPhrase: candidate.includes(' '),
+        reasonUk: `Замість «${wrong}» — ${why || 'точніший вибір слова (Words used incorrectly)'}`,
+        exampleEn: candidate,
+      });
+    }
   };
 
   const wordsSectionLines: string[] = [];
@@ -358,6 +389,7 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
             ruleUk: parts[2] || 'Зауваження репетитора щодо вживання слова',
             drillEn: b1,
           });
+          pushBetterExpressions(w0, b1, parts[2] || 'правильний варіант із розділу Words used incorrectly');
           continue;
         }
       }
@@ -371,6 +403,7 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
           ruleUk: arrow.tail || 'Неправильно вжите слово з фідбеку репетитора',
           drillEn: arrow.better,
         });
+        pushBetterExpressions(arrow.wrong, arrow.better, arrow.tail || 'правильний варіант із фідбеку');
         continue;
       }
 
@@ -385,6 +418,7 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
           ruleUk: mSpace[3].trim(),
           drillEn: mSpace[2].trim(),
         });
+        pushBetterExpressions(mSpace[1].trim(), mSpace[2].trim(), mSpace[3].trim());
         continue;
       }
 
@@ -399,6 +433,7 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
           ruleUk: quoteStart[3],
           drillEn: quoteStart[2],
         });
+        pushBetterExpressions(quoteStart[1], quoteStart[2], quoteStart[3]);
         continue;
       }
       continue;
@@ -496,7 +531,7 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
             en: cur.trim(),
             uk: next.trim(),
             ipa: '',
-            readingUk: ipaOrWordToUkrainianReading(cur),
+            readingUk: '',
             isPhrase: cur.trim().includes(' '),
             reasonUk: 'Зі списку репетитора (Words to learn)',
             ...(exampleEn ? { exampleEn } : {}),
@@ -510,15 +545,17 @@ export function extractStructuredTutorFeedback(rawText: string): StructuredTutor
     }
   } else {
     for (const line of lines) {
+      if (/^#{1,6}\s+/.test(line)) continue;
       if (line.includes('→') || line.includes('->')) continue;
       const cleaned = stripMarkdownFormatting(stripHeadingAndListPrefix(line));
+      if (isJunkHeaderTerm(cleaned)) continue;
       const m = cleaned.match(/^([A-Za-z][A-Za-z\s'’/()-]{1,50}?)\s+[-–—:]\s+([А-ЯІЇЄҐа-яіїєґ].+)$/);
       if (m) {
         pushWord({
           en: m[1].trim(),
           uk: m[2].trim(),
           ipa: '',
-          readingUk: ipaOrWordToUkrainianReading(m[1].trim()),
+          readingUk: '',
           isPhrase: m[1].trim().includes(' '),
           reasonUk: 'Виділено з нотатки репетитора',
         });

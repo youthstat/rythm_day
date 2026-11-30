@@ -35,7 +35,10 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     return handleLocalApiRequest<T>(url, options);
   }
 
-  if (res.status === 404 && !res.headers.get('content-type')?.includes('application/json')) {
+  if (
+    res.status === 503 ||
+    (res.status === 404 && !res.headers.get('content-type')?.includes('application/json'))
+  ) {
     return handleLocalApiRequest<T>(url, options);
   }
 

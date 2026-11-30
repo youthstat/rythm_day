@@ -718,3 +718,128 @@ export const FAMOUS_SCREENPLAY_ANALYSES: ScreenplayBreakdown[] = [
     ],
   },
 ];
+
+export interface RecommendedFilmItem {
+  id: string;
+  title: string;
+  year: number;
+  genre: string;
+}
+
+export const RECOMMENDED_FILMS_TO_WATCH: RecommendedFilmItem[] = [
+  { id: 'parasite', title: 'Паразити (Parasite)', year: 2019, genre: 'Сатиричний трилер' },
+  { id: 'whiplash', title: 'Одержимість (Whiplash)', year: 2014, genre: 'Психологічна драма' },
+  { id: 'social-network', title: 'Соціальна мережа (The Social Network)', year: 2010, genre: 'Біографічна драма' },
+  { id: 'anatomy-of-a-fall', title: 'Анатомія падіння (Anatomy of a Fall)', year: 2023, genre: 'Судова драма' },
+  { id: 'past-lives', title: 'Минулі життя (Past Lives)', year: 2023, genre: 'Романтична драма' },
+  { id: 'michael-clayton', title: 'Майкл Клейтон (Michael Clayton)', year: 2007, genre: 'Юридичний трилер' },
+  { id: 'tar', title: 'Тар (Tár)', year: 2022, genre: 'Психологічна драма' },
+  { id: 'get-out', title: 'Пастка (Get Out)', year: 2017, genre: 'Соціальний трилер' },
+  { id: 'aftersun', title: 'Після сонця (Aftersun)', year: 2022, genre: 'Інтимна драма' },
+  { id: 'nightcrawler', title: 'Стрінгер (Nightcrawler)', year: 2014, genre: 'Неонуар' },
+  { id: 'her', title: 'Вона (Her)', year: 2013, genre: 'Наукова фантастика / драма' },
+  { id: 'no-country', title: 'Старим тут не місце (No Country for Old Men)', year: 2007, genre: 'Нео-вестерн' },
+  { id: 'worst-person', title: 'Найгірша людина у світі (The Worst Person in the World)', year: 2021, genre: 'Драмеді' },
+  { id: 'banshees', title: 'Банші Інішерина (The Banshees of Inisherin)', year: 2022, genre: 'Чорна трагікомедія' },
+  { id: 'prisoners', title: 'Полонянки (Prisoners)', year: 2013, genre: 'Детективний трилер' },
+  { id: 'lady-bird', title: 'Леді Берд (Lady Bird)', year: 2017, genre: 'Драма дорослішання' },
+  { id: 'zodiac', title: 'Зодіак (Zodiac)', year: 2007, genre: 'Детектив' },
+  { id: 'marriage-story', title: 'Шлюбна історія (Marriage Story)', year: 2019, genre: 'Сімейна драма' },
+  { id: 'ex-machina', title: 'Ex Machina', year: 2014, genre: 'Камерна фантастика' },
+  { id: 'holdovers', title: 'Залишені (The Holdovers)', year: 2023, genre: 'Драмеді' },
+];
+
+export const UNIVERSAL_SCREENPLAY_QUESTIONS: Array<{
+  key: string;
+  labelUk: string;
+  placeholderUk: string;
+}> = [
+  {
+    key: 'goal',
+    labelUk: '1. Чого хоче головний герой (у фільмі загалом або в ключовій сцені)?',
+    placeholderUk: 'Напр.: прагне отримати визнання, не втративши контроль над правдою...',
+  },
+  {
+    key: 'obstacle',
+    labelUk: '2. Що саме йому заважає — зовнішня перешкода та внутрішній опір?',
+    placeholderUk: 'Напр.: обставини, антагоніст або власний страх показати слабкість...',
+  },
+  {
+    key: 'shift',
+    labelUk: '3. Де і як змінюється баланс сил або розвертається сюжет?',
+    placeholderUk: 'Напр.: після якої репліки чи події контроль переходить до іншої сторони...',
+  },
+  {
+    key: 'subtext',
+    labelUk: '4. Що працює через підтекст, предмети або візуальну дію без слів?',
+    placeholderUk: 'Напр.: паузи, предмети в кадрі, контраст між тим, що сказано, і дією...',
+  },
+  {
+    key: 'technique',
+    labelUk: '5. Який сценарний прийом я беру у свій інструментарій?',
+    placeholderUk: 'Напр.: затримання інформації, зміна ритму діалогу, сетап і пейоф...',
+  },
+  {
+    key: 'insights',
+    labelUk: '6. Мої головні інсайти для власного сценарію',
+    placeholderUk: 'Короткий підсумок, що спрацювало найбільше і як застосувати це у власних 5 сторінках...',
+  },
+];
+
+export const DEFAULT_CUSTOM_SECTIONS = [
+  {
+    id: 'sec-yoga',
+    key: 'yoga',
+    title: 'Йога',
+    subtitle: 'Щоденна рутина',
+    goalText: 'Проста відмітка дня',
+    visible: true,
+    isCustom: false,
+  },
+  {
+    id: 'sec-english',
+    key: 'english',
+    title: 'Англійська B2 → C1',
+    subtitle: 'Слова дня, ігри й переклад',
+    goalText: '6 ігор зі слів · Питання · Фрази · Фідбек',
+    visible: true,
+    isCustom: false,
+  },
+  {
+    id: 'sec-debates',
+    key: 'debates',
+    title: 'Дебати',
+    subtitle: '1 год живого спілкування',
+    goalText: 'Тема · Нові фрази · Інсайти',
+    visible: true,
+    isCustom: false,
+  },
+  {
+    id: 'sec-self-dev',
+    key: 'self_dev',
+    title: 'Щось нове',
+    subtitle: 'Коротка нотатка дня',
+    goalText: 'Один інсайт, відео або відкриття за день',
+    visible: true,
+    isCustom: false,
+  },
+  {
+    id: 'sec-screenwriting',
+    key: 'screenwriting',
+    title: 'Сценаристика',
+    subtitle: 'Читання · Розбір · 5+ стор./день',
+    goalText: 'Прочитати, проаналізувати фільм і написати 5+ сторінок · Мої ідеї',
+    visible: true,
+    isCustom: false,
+  },
+  {
+    id: 'sec-progress',
+    key: 'progress',
+    title: 'Прогрес і серії',
+    subtitle: 'Аналітика',
+    goalText: 'Усі треки та статистика словника',
+    visible: true,
+    isCustom: false,
+  },
+];
+

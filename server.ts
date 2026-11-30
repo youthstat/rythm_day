@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { db, isDatabaseConfigured } from './src/db/index.ts';
 import {
   users,
   words,
@@ -22,9 +22,11 @@ import {
   debates,
   selfDevEntries,
   screenplayAnalysisNotes,
+  storyIdeas,
   tutorFeedbacks,
+  developerProposals,
 } from './src/db/schema.ts';
-import { eq, and, desc, asc, gte } from 'drizzle-orm';
+import { eq, and, desc, asc, gte, inArray } from 'drizzle-orm';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { enrichWord } from './src/server/dictionary.ts';
 import {
@@ -35,8 +37,12 @@ import {
 } from './src/server/fsrsService.ts';
 import {
   ensureLessonsSeeded,
-  FAMOUS_SCREENPLAY_ANALYSES,
 } from './src/server/curriculum.ts';
+import {
+  RECOMMENDED_FILMS_TO_WATCH,
+  DEFAULT_CUSTOM_SECTIONS,
+} from './src/data/curriculumData.ts';
+import { DEFAULT_DEVELOPER_PROPOSALS } from './src/data/grammarData.ts';
 import {
   checkTranslationWithAi,
   generateUkPassageForTranslation,
@@ -62,7 +68,6 @@ import {
 } from './src/server/telegram.ts';
 import { getKyivToday } from './src/server/wordfreq.ts';
 import { SERVER_CONFIG } from './src/server/config.ts';
-import { ipaOrWordToUkrainianReading } from './src/lib/phonetics.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,7 +91,17 @@ app.use((req, res, next) => {
 });
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, databaseConfigured: isDatabaseConfigured });
+});
+
+app.use('/api', (req, res, next) => {
+  if (!isDatabaseConfigured) {
+    return res.status(503).json({
+      error: 'База даних не підключена в цьому середовищі.',
+      databaseOffline: true,
+    });
+  }
+  next();
 });
 
 app.post('/api/telegram/webhook', async (req, res) => {
@@ -251,7 +266,15 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
     const dailyPack = await getDailyEnglishPackForUser(userId);
 
     res.json({
-      user,
+      user: {
+        ...user,
+        customSectionsJson:
+          user.customSectionsJson && user.customSectionsJson.length > 0
+            ? user.customSectionsJson
+            : DEFAULT_CUSTOM_SECTIONS,
+        watchedFilmsJson: user.watchedFilmsJson || [],
+        grammarCompletedIdsJson: user.grammarCompletedIdsJson || [],
+      },
       today,
       todayPlan,
       streaks,
@@ -267,7 +290,7 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
       reviewWordsCount: dailyPack.reviewWords.length,
       phrasesCount: dailyPack.phrases.length,
       latestTutorFeedback: dailyPack.latestTutorFeedback,
-      screenplayCount: FAMOUS_SCREENPLAY_ANALYSES.length,
+      screenplayCount: RECOMMENDED_FILMS_TO_WATCH.length,
     });
   } catch (err) {
     console.error('Error in GET /api/me:', err);
@@ -282,6 +305,8 @@ app.patch('/api/me', requireAuth, async (req: AuthRequest, res) => {
     const updates: Record<string, unknown> = {};
     if (body.accent === 'US' || body.accent === 'UK') updates.accent = body.accent;
     if (Array.isArray(body.scheduleJson)) updates.scheduleJson = body.scheduleJson;
+    if (Array.isArray(body.customSectionsJson)) updates.customSectionsJson = body.customSectionsJson;
+    if (Array.isArray(body.watchedFilmsJson)) updates.watchedFilmsJson = body.watchedFilmsJson;
     if (body.adaptiveSettingsJson && typeof body.adaptiveSettingsJson === 'object') {
       updates.adaptiveSettingsJson = body.adaptiveSettingsJson;
     }
@@ -722,9 +747,7 @@ app.post('/api/words', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const ipaVal = b.ipa ? String(b.ipa).trim() : null;
-    const readingUkVal = b.readingUk
-      ? String(b.readingUk).trim()
-      : ipaOrWordToUkrainianReading(en, ipaVal);
+    const readingUkVal = '';
 
     const [created] = await db
       .insert(words)
@@ -797,6 +820,33 @@ app.post('/api/words', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+app.delete('/api/words/clear', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    await db.delete(words).where(eq(words.userId, userId));
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/words/clear:', err);
+    res.status(500).json({ error: 'Не вдалося очистити словник' });
+  }
+});
+
+app.post('/api/words/bulk-delete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.map((x: unknown) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
+      : [];
+    if (ids.length > 0) {
+      await db.delete(words).where(and(eq(words.userId, userId), inArray(words.id, ids)));
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Error in POST /api/words/bulk-delete:', err);
+    res.status(500).json({ error: 'Не вдалося видалити вибрані слова' });
+  }
+});
+
 app.patch('/api/words/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUserId!;
@@ -814,7 +864,7 @@ app.patch('/api/words/:id', requireAuth, async (req: AuthRequest, res) => {
     if (typeof b.uk === 'string' && b.uk.trim()) updates.uk = b.uk.trim();
     if (typeof b.whereFound === 'string') updates.whereFound = b.whereFound.trim();
     if (typeof b.ipa === 'string') updates.ipa = b.ipa.trim();
-    if (typeof b.readingUk === 'string') updates.readingUk = b.readingUk.trim();
+    updates.readingUk = '';
     if (typeof b.partOfSpeech === 'string') updates.partOfSpeech = b.partOfSpeech.trim();
     if (typeof b.register === 'string') updates.register = b.register;
     if (typeof b.spokenUsage === 'string') updates.spokenUsage = b.spokenUsage;
@@ -823,12 +873,31 @@ app.patch('/api/words/:id', requireAuth, async (req: AuthRequest, res) => {
     if (Array.isArray(b.examplesJson)) updates.examplesJson = b.examplesJson;
     if (Array.isArray(b.collocationsJson)) updates.collocationsJson = b.collocationsJson;
     if (Array.isArray(b.antonymsJson)) updates.antonymsJson = b.antonymsJson;
+    if (Array.isArray(b.similarMistakesJson)) updates.similarMistakesJson = b.similarMistakesJson;
 
     const [updated] = await db
       .update(words)
       .set(updates)
       .where(and(eq(words.id, wordId), eq(words.userId, userId)))
       .returning();
+
+    if (Array.isArray(b.categories)) {
+      await db.delete(wordCategories).where(eq(wordCategories.wordId, wordId));
+      for (const c of b.categories) {
+        if (!c?.name || !c?.type) continue;
+        let [catRow] = await db
+          .select()
+          .from(categories)
+          .where(and(eq(categories.name, c.name), eq(categories.type, c.type)));
+        if (!catRow) {
+          [catRow] = await db
+            .insert(categories)
+            .values({ userId, name: c.name, type: c.type })
+            .returning();
+        }
+        await db.insert(wordCategories).values({ wordId, categoryId: catRow.id });
+      }
+    }
 
     res.json(updated);
   } catch (err) {
@@ -899,7 +968,7 @@ app.post('/api/words/import-csv', requireAuth, async (req: AuthRequest, res) => 
           en,
           uk,
           ipa: cols[2] || null,
-          readingUk: ipaOrWordToUkrainianReading(en, cols[2] || null),
+          readingUk: '',
           partOfSpeech: cols[3] || null,
           frequencyLabel: cols[4] || 'Інколи',
           register: cols[5] || 'нейтральне',
@@ -1507,11 +1576,16 @@ app.delete('/api/tutor-feedback/:id', requireAuth, async (req: AuthRequest, res)
   }
 });
 
-// ---------------- SCREENWRITING (FAMOUS BREAKDOWNS + PERSONAL OBSERVATIONS) ----------------
+// ---------------- SCREENWRITING (DAILY 5+ PAGES, USER FILM Q&A, RECOMMENDATIONS, STORY IDEAS) ----------------
 
 app.get('/api/screenwriting', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUserId!;
+    const today = getKyivToday();
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const watchedFilms = user?.watchedFilmsJson || [];
+    const watchedSet = new Set(watchedFilms.map((f) => f.trim().toLowerCase()));
+
     const analysisNotes = await db
       .select()
       .from(screenplayAnalysisNotes)
@@ -1519,13 +1593,93 @@ app.get('/api/screenwriting', requireAuth, async (req: AuthRequest, res) => {
       .orderBy(desc(screenplayAnalysisNotes.date), desc(screenplayAnalysisNotes.createdAt))
       .limit(60);
 
+    const ideas = await db
+      .select()
+      .from(storyIdeas)
+      .where(eq(storyIdeas.userId, userId))
+      .orderBy(desc(storyIdeas.updatedAt), desc(storyIdeas.createdAt))
+      .limit(100);
+
+    const recommendedFilms = RECOMMENDED_FILMS_TO_WATCH.filter(
+      (f) => !watchedSet.has(f.title.trim().toLowerCase())
+    ).slice(0, 8);
+
+    const todayNotes = analysisNotes.filter((n) => n.date === today);
+    const pagesToday = todayNotes.reduce((sum, n) => sum + (Number(n.pagesWritten) || 0), 0);
+    const todayPlan = await getOrCreateTodayPlan(userId, today);
+
     res.json({
-      breakdowns: FAMOUS_SCREENPLAY_ANALYSES,
+      recommendedFilms,
+      watchedFilms,
       analysisNotes,
+      storyIdeas: ideas,
+      todayChecklist: {
+        date: today,
+        didWriteToday: todayPlan.scriptDone || pagesToday >= 5 || todayNotes.some((n) => n.didWriteToday),
+        analyzedAndRead: todayPlan.scriptDone || todayNotes.some((n) => n.analyzedAndRead),
+        pagesWritten: pagesToday,
+        scriptDone: todayPlan.scriptDone,
+      },
     });
   } catch (err) {
     console.error('Error in GET /api/screenwriting:', err);
-    res.status(500).json({ error: 'Не вдалося завантажити розбір сценаріїв' });
+    res.status(500).json({ error: 'Не вдалося завантажити дані сценаристики' });
+  }
+});
+
+app.post('/api/screenwriting/watch-film', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const filmTitle = String(req.body?.filmTitle || '').trim();
+    if (!filmTitle) {
+      return res.status(400).json({ error: 'Вкажіть назву фільму' });
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const currentWatched = user?.watchedFilmsJson || [];
+    const nextWatched = currentWatched.some((f) => f.toLowerCase() === filmTitle.toLowerCase())
+      ? currentWatched
+      : [...currentWatched, filmTitle];
+
+    await db
+      .update(users)
+      .set({ watchedFilmsJson: nextWatched })
+      .where(eq(users.id, userId));
+
+    const watchedSet = new Set(nextWatched.map((f) => f.trim().toLowerCase()));
+    const recommendedFilms = RECOMMENDED_FILMS_TO_WATCH.filter(
+      (f) => !watchedSet.has(f.title.trim().toLowerCase())
+    ).slice(0, 8);
+
+    res.json({ watchedFilms: nextWatched, recommendedFilms });
+  } catch (err) {
+    console.error('Error in POST /api/screenwriting/watch-film:', err);
+    res.status(500).json({ error: 'Не вдалося оновити список переглянутих фільмів' });
+  }
+});
+
+app.post('/api/screenwriting/daily-check', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const today = getKyivToday();
+    const pagesWritten = Number(req.body?.pagesWritten || 0);
+    const didWriteToday = Boolean(req.body?.didWriteToday);
+    const analyzedAndRead = Boolean(req.body?.analyzedAndRead);
+    const markDone =
+      typeof req.body?.done === 'boolean'
+        ? req.body.done
+        : (didWriteToday && analyzedAndRead && pagesWritten >= 5);
+
+    const plan = await getOrCreateTodayPlan(userId, today);
+    const [updated] = await db
+      .update(dailyPlans)
+      .set({ scriptDone: markDone, updatedAt: new Date() })
+      .where(eq(dailyPlans.id, plan.id))
+      .returning();
+
+    res.json({ plan: updated, pagesWritten, didWriteToday, analyzedAndRead });
+  } catch (err) {
+    console.error('Error in POST /api/screenwriting/daily-check:', err);
+    res.status(500).json({ error: 'Не вдалося зберегти чекліст сценаристики' });
   }
 });
 
@@ -1535,11 +1689,23 @@ app.post('/api/screenwriting/analysis-note', requireAuth, async (req: AuthReques
     const b = req.body || {};
     const date = String(b.date || getKyivToday());
     const filmTitle = String(b.filmTitle || '').trim();
-    const observations = String(b.observations || '').trim();
+    const answersJson =
+      b.answersJson && typeof b.answersJson === 'object' ? (b.answersJson as Record<string, string>) : null;
+    const rawObservations = String(b.observations || '').trim();
+    const builtFromAnswers = answersJson
+      ? Object.entries(answersJson)
+          .filter(([, v]) => String(v || '').trim())
+          .map(([, v]) => String(v).trim())
+          .join('\n\n')
+      : '';
+    const observations = rawObservations || builtFromAnswers;
     const keyTakeaway = b.keyTakeaway ? String(b.keyTakeaway).trim() : null;
+    const pagesWritten = Math.max(0, Number(b.pagesWritten || 0));
+    const didWriteToday = Boolean(b.didWriteToday ?? pagesWritten >= 5);
+    const analyzedAndRead = Boolean(b.analyzedAndRead ?? true);
 
-    if (!filmTitle || !observations) {
-      return res.status(400).json({ error: 'Вкажіть фільм та ваші спостереження' });
+    if (!filmTitle || (!observations && !keyTakeaway)) {
+      return res.status(400).json({ error: 'Вкажіть назву фільму та ваші відповіді чи інсайти' });
     }
 
     const [created] = await db
@@ -1548,8 +1714,12 @@ app.post('/api/screenwriting/analysis-note', requireAuth, async (req: AuthReques
         userId,
         filmTitle,
         date,
-        observations,
+        observations: observations || keyTakeaway || '',
         keyTakeaway,
+        answersJson,
+        pagesWritten,
+        didWriteToday,
+        analyzedAndRead,
       })
       .returning();
 
@@ -1563,8 +1733,8 @@ app.post('/api/screenwriting/analysis-note', requireAuth, async (req: AuthReques
       userId,
       date,
       track: 'screenwriting',
-      title: `Сценарій: ${filmTitle}`,
-      content: `${observations}${keyTakeaway ? `\n\nГоловний прийом: ${keyTakeaway}` : ''}`,
+      title: `Сценарій: ${filmTitle}${pagesWritten ? ` (${pagesWritten} стор.)` : ''}`,
+      content: `${observations}${keyTakeaway ? `\n\nГоловний інсайт: ${keyTakeaway}` : ''}`,
     });
 
     res.status(201).json(created);
@@ -1588,6 +1758,224 @@ app.delete('/api/screenwriting/analysis-note/:id', requireAuth, async (req: Auth
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Не вдалося видалити нотатку розбору' });
+  }
+});
+
+// ---------------- STORY IDEAS ("МОЇ ІДЕЇ") ----------------
+
+app.get('/api/story-ideas', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const rows = await db
+      .select()
+      .from(storyIdeas)
+      .where(eq(storyIdeas.userId, userId))
+      .orderBy(desc(storyIdeas.updatedAt), desc(storyIdeas.createdAt));
+    res.json(rows);
+  } catch (err) {
+    console.error('Error in GET /api/story-ideas:', err);
+    res.status(500).json({ error: 'Не вдалося завантажити ідеї' });
+  }
+});
+
+app.post('/api/story-ideas', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const b = req.body || {};
+    const title = String(b.title || '').trim();
+    const shortPlot = String(b.shortPlot || '').trim();
+    if (!title || !shortPlot) {
+      return res.status(400).json({ error: 'Вкажіть назву ідеї та короткий сюжет' });
+    }
+    const [created] = await db
+      .insert(storyIdeas)
+      .values({
+        userId,
+        title,
+        shortPlot,
+        genreOrFormat: b.genreOrFormat ? String(b.genreOrFormat).trim() : null,
+        notes: b.notes ? String(b.notes).trim() : null,
+        status: String(b.status || 'нова'),
+      })
+      .returning();
+    res.status(201).json(created);
+  } catch (err) {
+    console.error('Error in POST /api/story-ideas:', err);
+    res.status(500).json({ error: 'Не вдалося зберегти ідею' });
+  }
+});
+
+app.patch('/api/story-ideas/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const updates: Record<string, unknown> = { updatedAt: new Date() };
+    if (typeof b.title === 'string' && b.title.trim()) updates.title = b.title.trim();
+    if (typeof b.shortPlot === 'string' && b.shortPlot.trim()) updates.shortPlot = b.shortPlot.trim();
+    if (typeof b.genreOrFormat === 'string') updates.genreOrFormat = b.genreOrFormat.trim() || null;
+    if (typeof b.notes === 'string') updates.notes = b.notes.trim() || null;
+    if (typeof b.status === 'string') updates.status = b.status;
+
+    const [updated] = await db
+      .update(storyIdeas)
+      .set(updates)
+      .where(and(eq(storyIdeas.id, id), eq(storyIdeas.userId, userId)))
+      .returning();
+    res.json(updated);
+  } catch (err) {
+    console.error('Error in PATCH /api/story-ideas/:id:', err);
+    res.status(500).json({ error: 'Не вдалося оновити ідею' });
+  }
+});
+
+app.delete('/api/story-ideas/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    await db
+      .delete(storyIdeas)
+      .where(and(eq(storyIdeas.id, Number(req.params.id)), eq(storyIdeas.userId, userId)));
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/story-ideas/:id:', err);
+    res.status(500).json({ error: 'Не вдалося видалити ідею' });
+  }
+});
+
+// ---------------- GRAMMAR COMPLETION & DEVELOPER WINDOW PROPOSALS ----------------
+
+app.post('/api/grammar/complete', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const ruleId = String(req.body?.ruleId || '').trim();
+    if (!ruleId) return res.status(400).json({ error: 'Не вказано правило' });
+
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    const currentSet = new Set(user?.grammarCompletedIdsJson || []);
+    const shouldComplete =
+      typeof req.body?.completed === 'boolean' ? req.body.completed : !currentSet.has(ruleId);
+    if (shouldComplete) {
+      currentSet.add(ruleId);
+      const today = getKyivToday();
+      const plan = await getOrCreateTodayPlan(userId, today);
+      await db
+        .update(dailyPlans)
+        .set({ englishDone: true, updatedAt: new Date() })
+        .where(eq(dailyPlans.id, plan.id));
+    } else {
+      currentSet.delete(ruleId);
+    }
+    const nextList = Array.from(currentSet);
+    await db
+      .update(users)
+      .set({ grammarCompletedIdsJson: nextList })
+      .where(eq(users.id, userId));
+    res.json({ grammarCompletedIdsJson: nextList });
+  } catch (err) {
+    console.error('Error in POST /api/grammar/complete:', err);
+    res.status(500).json({ error: 'Не вдалося оновити прогрес граматики' });
+  }
+});
+
+app.post('/api/developer/verify', requireAuth, async (req: AuthRequest, res) => {
+  const entered = String(req.body?.password || '').trim();
+  if (entered !== SERVER_CONFIG.developerPassword) {
+    return res.status(403).json({ error: 'Невірний пароль розробника' });
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/developer/proposals', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    let rows = await db
+      .select()
+      .from(developerProposals)
+      .where(eq(developerProposals.userId, userId))
+      .orderBy(desc(developerProposals.createdAt));
+
+    if (rows.length === 0) {
+      for (const p of DEFAULT_DEVELOPER_PROPOSALS) {
+        await db.insert(developerProposals).values({
+          userId,
+          title: p.title,
+          category: p.category,
+          details: p.details,
+          source: p.source,
+          status: 'pending',
+        });
+      }
+      rows = await db
+        .select()
+        .from(developerProposals)
+        .where(eq(developerProposals.userId, userId))
+        .orderBy(desc(developerProposals.createdAt));
+    }
+
+    res.json(rows);
+  } catch (err) {
+    console.error('Error in GET /api/developer/proposals:', err);
+    res.status(500).json({ error: 'Не вдалося завантажити пропозиції розробника' });
+  }
+});
+
+app.post('/api/developer/proposals', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const title = String(req.body?.title || '').trim();
+    if (!title) {
+      return res.status(400).json({ error: 'Вкажіть назву блоку або правила' });
+    }
+    const [created] = await db
+      .insert(developerProposals)
+      .values({
+        userId,
+        title,
+        category: String(req.body?.category || 'Граматика').trim(),
+        details: req.body?.details ? String(req.body.details).trim() : null,
+        source: String(req.body?.source || 'user'),
+        status: 'pending',
+      })
+      .returning();
+    res.status(201).json(created);
+  } catch (err) {
+    console.error('Error in POST /api/developer/proposals:', err);
+    res.status(500).json({ error: 'Не вдалося зберегти пропозицію' });
+  }
+});
+
+app.patch('/api/developer/proposals/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const updates: Record<string, unknown> = {};
+    if (typeof b.title === 'string' && b.title.trim()) updates.title = b.title.trim();
+    if (typeof b.details === 'string') updates.details = b.details.trim() || null;
+    if (b.status === 'pending' || b.status === 'done') updates.status = b.status;
+
+    const [updated] = await db
+      .update(developerProposals)
+      .set(updates)
+      .where(and(eq(developerProposals.id, id), eq(developerProposals.userId, userId)))
+      .returning();
+    res.json(updated);
+  } catch (err) {
+    console.error('Error in PATCH /api/developer/proposals/:id:', err);
+    res.status(500).json({ error: 'Не вдалося оновити пропозицію' });
+  }
+});
+
+app.delete('/api/developer/proposals/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUserId!;
+    await db
+      .delete(developerProposals)
+      .where(and(eq(developerProposals.id, Number(req.params.id)), eq(developerProposals.userId, userId)));
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/developer/proposals/:id:', err);
+    res.status(500).json({ error: 'Не вдалося видалити пропозицію' });
   }
 });
 
@@ -1937,6 +2325,18 @@ app.post('/api/telegram/simulate', requireAuth, async (req: AuthRequest, res) =>
   } catch (err) {
     res.status(500).json({ error: 'Помилка симуляції бота' });
   }
+});
+
+// Graceful fallback for unexpected database connection errors
+app.use('/api', (err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|connection/i.test(message)) {
+    return res.status(503).json({
+      error: 'База даних тимчасово недоступна.',
+      databaseOffline: true,
+    });
+  }
+  next(err);
 });
 
 // ---------------- VITE / STATIC SERVING ----------------
